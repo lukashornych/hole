@@ -257,7 +257,9 @@ func applyAgentArgs(merged Document, sources []Document) {
 		if _, hasArgs := agentEntry["args"]; !hasArgs {
 			continue
 		}
-		var args []any
+		// Non-nil, so `args: []` stays an empty array and does not marshal to null, which the
+		// schema rejects.
+		args := []any{}
 		for _, source := range sources {
 			args = append(args, agentArgsOf(source, agentName)...)
 		}

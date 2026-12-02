@@ -70,6 +70,31 @@ the two documents directly ([issue #53](https://github.com/lukashornych/hole/iss
   `LoadAndValidate` treats a missing file as valid. The editor runs as `sh -c '<editor> "$1"'`, so
   `EDITOR="code -w"` works and the path is never spliced into the script.
 
+### Printing the merged settings
+
+`hole settings resolve <agent>[:<profile>] <path>` (`settingsResolve` in `internal/cli/settings.go`,
+`sandbox.ResolveSettings` in `internal/sandbox/resolve.go`) prints `documents.merged` — the same
+document `Start` decodes and snapshots — for tools that wrap Hole. It is a public contract, like
+`hole list --json` ([architecture](architecture.md#hole-list---json-is-a-public-contract)).
+
+- **Same code path as `start`.** `ResolveSettings` runs `ValidateSettingsFile` →
+  `loadSettingsDocument` → `config.Decode(merged)` → `resolveAgents`, and `Start` calls the same
+  `loadSettingsDocument` and `resolveAgents`. **Invariant:** a new settings- or agent-stage check
+  added to `Start` before the engine must go through `ResolveSettings` (or `resolveAgents`) too, or
+  `resolve` stops reporting what `start` rejects.
+- **Deliberately not covered:** the trust gate, `checkSettingsFileNotExposed` (needs `--library`
+  and git worktree derivation) and everything from `buildPolicy` on. `resolve` answers "which
+  settings apply", not "will start succeed"; the README lists what exit `0` does not promise.
+- **The bare merged document, not `config.Settings`**: the struct drops schema-valid keys Go does
+  not model and adds zero values. Values are never expanded (`internal/config` never does), the
+  encoder runs with `SetEscapeHTML(false)` so `&`, `<`, `>` come out as written, and the output is
+  buffered so a failure leaves stdout empty. `applyAgentArgs` starts from `[]any{}`, so
+  `args: []` stays `[]` instead of becoming `null`, which the schema rejects.
+- **No side effects**: no `logging.Setup` (run log), no update check, no engine, no state store, no
+  trust store. The document may hold literal secrets and is never logged.
+- Start-only options and agent arguments are rejected by `settingsResolve` itself, because `Parse`
+  accepts every option for every command.
+
 ### Removed keys and migration errors
 
 `network.domainWhitelist`, `network.allowedPorts` and the scalar `hooks.setup` object were removed

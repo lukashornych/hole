@@ -181,6 +181,7 @@ hole settings open project .   # edit the project settings file, then validate i
 hole settings open global      # the same for the global settings file
 hole settings get project .    # print the path of the project settings file
 hole settings get global       # print the path of the global settings file
+hole settings resolve claude . # print the merged settings as JSON, for tools
 hole modify . network.allow add example.com   # allow a domain in the running sandbox
 hole modify . network.allow    # edit the running sandbox's allow list interactively
 hole version                   # print the installed version
@@ -249,6 +250,43 @@ Fields are stable: new ones may be added, existing ones are never renamed or rem
 `status` is `starting` from the moment the sandbox is registered until the agent container is up, then `running`. It becomes `stopping` when `hole start` receives SIGINT, SIGTERM or SIGHUP, or when teardown begins for any other reason (the agent exited, the watchdog or a cleanup took over); a sandbox that is torn down drops out of the list. A sandbox started by a Hole version without this field reports `running`. `status` is defined only by `hole list --json`: the files under `~/.hole/instances/` are not a contract and never contain `stopping`.
 
 Tools that poll should use `--no-gc`, so a poll every second does not keep the container runtime busy with cleanup.
+
+#### Machine-readable settings
+
+`hole settings resolve <agent>[:<profile>] <path>` prints the settings `hole start <agent>[:<profile>] <path>` would run with — the global file (or [`HOLE_SETTINGS_FILE`](#alternative-global-settings-file)) and the project file (or [`HOLE_PROJECT_SETTINGS_FILE`](#alternative-project-settings-file)) merged, with the [profile](#profiles) chain applied, by the same rules and the same code as `hole start` — as one indented JSON document on stdout, and nothing else. Both arguments are required; use `.` for the current directory.
+
+```sh
+hole settings resolve claude:research /path/to/project
+```
+
+```json
+{
+  "container": {
+    "enabledAgents": [
+      "claude",
+      "codex"
+    ]
+  },
+  "environment": {
+    "API_TOKEN": "$API_TOKEN"
+  },
+  "network": {
+    "allow": [
+      "registry.example.com:443"
+    ]
+  }
+}
+```
+
+- **Values exactly as written** in the files: `$VAR` and `~` are not expanded and relative paths are not resolved. Keys are sorted; arrays keep the merge order.
+- **Only what the files say.** Defaults are not filled in; with no settings file at all it prints `{}`. `profiles` is not printed (the selected profile is already applied); a `$schema` key is kept when a file has it.
+- **Literal secrets are printed.** `environment` and agent `args` hold whatever the files hold, so never log the output. A validation error on stderr can quote the offending value too (a schema pattern mismatch names it), exactly as `hole start` does.
+- **Exit `0`** with the document on stdout. Log lines — for example the notice that `HOLE_PROJECT_SETTINGS_FILE` replaces the in-repo file — go to stderr, even on success.
+- **Exit `1`**, a message on stderr and **nothing on stdout** for everything `hole start` would reject at this stage: a missing or relative `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`, invalid JSON, a schema violation or a removed key, an unknown profile or an `extends` cycle, an invalid or unknown agent, an agent that is not in `container.enabledAgents` once the profile is applied, an unknown name in `container.enabledAgents`, a custom agent directory with an invalid name or one that collides with a built-in agent, an enabled custom agent with an update script but no `version.json` (or the other way round). The messages are the ones `hole start` prints. The start options (`--library`, `--with-docker`, `-d`, …) and agent arguments after `--` are rejected too, since they do not change the printed settings.
+- **Exit `0` does not promise that `hole start` succeeds.** It does not ask the [project trust](#project-trust) question, does not check that a `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE` lies outside the project, its includes, libraries and worktrees (that depends on `--library` and git), and does not parse `network.allow`, `network.hostGatewayDomains` or `network.subnetPool` beyond the schema, resolve hook scripts, build images or check the container runtime.
+- **No side effects:** no prompt, no hooks, no container runtime call, no log file, no update check, nothing written to disk.
+
+The document follows the [settings schema](#configuration): keys are added as settings are added, and keys that are removed go through the same removed-key errors as `hole start`. Available since Hole 2.8.0. Tools that need this command should check the Hole version (`hole version`): older versions answer `hole settings resolve` with *invalid settings subcommand 'resolve'* and exit `1`, which cannot be told apart from invalid settings by the exit code.
 
 #### Stopping a sandbox from another program
 
@@ -574,7 +612,9 @@ Add the schema reference for editor completion:
 
 `hole settings get project .` (or `get global`) prints the absolute path of the settings file `hole start` would read, and nothing else, so wrappers can use `"$(hole settings get project .)"`. It exits non-zero when the file does not exist.
 
-All three act on the file `hole start` reads, including the file named by `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`. Only `create` writes a missing file.
+`hole settings resolve claude .` (or `claude:research .` for a profile) prints the merged settings a sandbox for that agent and project would run with, as JSON; see [Machine-readable settings](#machine-readable-settings).
+
+`create`, `open` and `get` act on the file `hole start` reads, including the file named by `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`; `resolve` reads both files the same way. Only `create` writes a missing file.
 
 All path-valued settings support `$VAR`/`${VAR}` expansion, `~/` (your home on the host side, the sandbox home on the container side), and paths relative to the project directory.
 
@@ -589,7 +629,7 @@ HOLE_SETTINGS_FILE=/path/to/generated-settings.json hole start claude .
 - The file **replaces** `~/.hole/settings.json` for that run — the two are not merged. The project's `.hole/settings.json` is merged on top as usual.
 - Only the settings document moves. `~` keeps meaning your real home, so `~/…` paths in project settings still resolve where they always did, and custom agents, [project trust](#project-trust), logs and the running-sandbox registry stay in `~/.hole`.
 - It must be an absolute path to an existing file; anything else stops the start instead of silently falling back to the default settings.
-- `hole settings create|open|get global` act on this file when the variable is set; `create` is the one command for which it need not exist yet.
+- `hole settings create|open|get global` act on this file, and `hole settings resolve` reads it, when the variable is set; `create` is the one command for which it need not exist yet.
 - It must not lie inside the project or inside any included, library or worktree path: the global file is trusted without a prompt, so an agent that could edit it could add a `hooks.setupHost` that runs on your host at the next start. Hole refuses to start in that case (symlinks are followed).
 - Relative paths inside it (hook scripts, for example) resolve against the **project**, like in any settings file — a wrapper shipping scripts beside the file should reference them by absolute path.
 
@@ -606,7 +646,7 @@ HOLE_PROJECT_SETTINGS_FILE=/path/to/project-settings.json hole start claude .
 - Only the main project is affected. Libraries, derived worktrees and worktree-pool checkouts keep reading their own `.hole/settings.json`.
 - It is still subject to [project trust](#project-trust), exactly like the in-repo file: a wrapper that must not prompt passes `--trust-project`, and an override asking for a different set of grants asks again.
 - It must be an absolute path to an existing file; anything else stops the start instead of silently falling back to the in-repo file.
-- `hole settings create|open|get project <path>` act on this file when the variable is set; `create` is the one command for which it need not exist yet.
+- `hole settings create|open|get project <path>` act on this file, and `hole settings resolve` reads it, when the variable is set; `create` is the one command for which it need not exist yet.
 - Relative paths inside it resolve against the **project**, like in any settings file.
 - A wrapper that passes `--trust-project` on every run must not keep the file inside a path mounted into any sandbox: an agent could plant grants there that the next start accepts without asking, and unlike the in-repo file the override is not under the repository's review.
 

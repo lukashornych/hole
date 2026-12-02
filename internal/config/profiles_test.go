@@ -275,6 +275,19 @@ func TestAgentArgsWithoutProfileStillConcatenate(t *testing.T) {
 	}
 }
 
+// TestEmptyAgentArgsStayAnEmptyArray guards the merged document itself, which `hole settings
+// resolve` prints: a nil slice would marshal to null, which the schema rejects.
+func TestEmptyAgentArgsStayAnEmptyArray(t *testing.T) {
+	document := MergeWithProfile(doc(t, `{}`), doc(t, `{"agents":{"claude":{"args":[]}}}`), nil)
+	got, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"agents":{"claude":{"args":[]}}}`; string(got) != want {
+		t.Errorf("merged = %s, want %s", got, want)
+	}
+}
+
 func TestAgentArgsOfAnotherAgentAreIgnored(t *testing.T) {
 	settings := merged(t, `{"agents":{"gemini":{"args":["--yolo"]}}}`, `{}`, "")
 	if got := settings.AgentArgs("claude"); got != nil {
