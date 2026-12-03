@@ -74,6 +74,11 @@ var capabilities = []capability{
 		values: libraryValues,
 	},
 	{
+		key:    "agents.claude.hostConfig",
+		effect: "copies MCP servers from your ~/.claude.json, with their tokens, into the sandbox",
+		values: claudeHostConfigValues,
+	},
+	{
 		key:    "container.docker",
 		effect: "adds the privileged Docker-in-Docker sidecar",
 		values: dockerValues,
@@ -223,6 +228,30 @@ func libraryValues(settings *config.Settings) []string {
 			value += " (read-write)"
 		}
 		values = append(values, value)
+	}
+	return values
+}
+
+// claudeHostConfigValues renders the MCP server selections. The rendering feeds the digest, so it
+// is frozen: changing a word re-prompts every project that trusted it. A switched-off feature
+// renders nothing, which keeps digests recorded before the feature existed valid.
+func claudeHostConfigValues(settings *config.Settings) []string {
+	hostConfig := settings.ClaudeHostConfig()
+	var values []string
+	for _, feature := range []struct {
+		name      string
+		selection config.ServerSelection
+	}{
+		{"userMcpServers", hostConfig.UserMcpServers},
+		{"localMcpServers", hostConfig.LocalMcpServers},
+	} {
+		if feature.selection.All {
+			values = append(values, feature.name+": all")
+			continue
+		}
+		for _, name := range feature.selection.Names {
+			values = append(values, feature.name+": "+name)
+		}
 	}
 	return values
 }

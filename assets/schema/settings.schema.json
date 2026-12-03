@@ -41,6 +41,34 @@
   },
   "unevaluatedProperties": false,
   "$defs": {
+    "agentSettings": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "mcpServerSelection": {
+      "description": "true copies every server, false none, a list only the named ones",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
     "settings": {
       "type": "object",
       "description": "Settings usable at the root and inside every profile",
@@ -280,17 +308,32 @@
           "propertyNames": {
             "pattern": "^[a-z0-9][a-z0-9-]*$"
           },
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "args": {
-                "type": "array",
-                "items": {
-                  "type": "string"
+          "properties": {
+            "claude": {
+              "$ref": "#/$defs/agentSettings",
+              "properties": {
+                "hostConfig": {
+                  "type": "object",
+                  "description": "Opt-in copies of selected parts of the host's ~/.claude.json into the sandbox at start (host to sandbox only)",
+                  "additionalProperties": false,
+                  "properties": {
+                    "userMcpServers": {
+                      "$ref": "#/$defs/mcpServerSelection",
+                      "description": "User-scope MCP servers (claude mcp add --scope user): true copies all, a list only the named ones"
+                    },
+                    "localMcpServers": {
+                      "$ref": "#/$defs/mcpServerSelection",
+                      "description": "Local-scope MCP servers of the started project (claude mcp add): true copies all, a list only the named ones"
+                    }
+                  }
                 }
-              }
+              },
+              "unevaluatedProperties": false
             }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/agentSettings",
+            "unevaluatedProperties": false
           }
         },
         "git": {

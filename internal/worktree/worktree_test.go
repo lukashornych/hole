@@ -415,3 +415,45 @@ func TestIsBare(t *testing.T) {
 		t.Error("a plain directory was detected as bare")
 	}
 }
+
+func TestMainRepository(t *testing.T) {
+	main := repo(t)
+	linked := filepath.Join(tempDir(t), "feature")
+	run(t, main, "worktree", "add", "-q", "-b", "feature", linked)
+	sub := filepath.Join(main, "sub", "deep")
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	bare, bareParent := bareRepo(t)
+	bareLinked := filepath.Join(bareParent, "wt-feature")
+	run(t, bare, "worktree", "add", "-q", "-b", "feature", bareLinked)
+
+	tests := []struct {
+		name    string
+		project string
+		want    string
+	}{
+		{"the main repository", main, main},
+		{"a linked worktree names the main repository", linked, main},
+		{"a subdirectory names its repository", sub, main},
+		{"a bare repository is its own main repository", bare, bare},
+		{"a linked worktree of a bare repository", bareLinked, bare},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := MainRepository(test.project)
+			if !ok || !sameDir(got, test.want) {
+				t.Errorf("MainRepository(%s) = %q, %v, want %s", test.project, got, ok, test.want)
+			}
+		})
+	}
+}
+
+func TestMainRepositoryOutsideAGitRepository(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	if got, ok := MainRepository(tempDir(t)); ok {
+		t.Errorf("a plain directory named %q", got)
+	}
+}

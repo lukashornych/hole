@@ -88,7 +88,9 @@ Services:
 
 - `gateway` — DNS policy, router and firewall in one container. See [networking](networking.md).
 - `agent` — the unified agent container with every enabled agent CLI installed.
-  See [agents](agents.md). It runs with `init: true`: the entrypoint `exec`s the agent CLI, which
+  See [agents](agents.md). Its entrypoint routes egress through the gateway, runs the enabled
+  agents' `on-start.sh` scripts, runs the prestart hooks and then `exec`s the agent CLI. It runs with `init: true`:
+  the entrypoint `exec`s the agent CLI, which
   would otherwise be PID 1 and never reap the orphans of its tool calls and hooks, so they would
   pile up as zombies until teardown. The runtime's init (tini as `docker-init` under Docker,
   `catatonit` under Podman) becomes PID 1 instead. `TestAgentContainerInitReapsOrphans` pins it.
@@ -160,6 +162,9 @@ removed outright when it times out.
 8. Materialize the build contexts and gateway configuration; generate one compose file. Directory
    masks are generated as subpaths of the mask volume unless the compose plugin is older than
    2.26; the mask volume is created right after, and only when there is a directory to mask.
+   When `agents.claude.hostConfig` selects MCP servers and claude is enabled, the patch of
+   selected servers is written to `<run>/agent-data/claude/` and mounted read-only on the agent
+   ([agents](agents.md#host-config-propagation-claude)).
 9. `compose up -d` per service: gateway → docker (if enabled) → agent, each through a
    [build stream](#hook-logs) that writes `build.log`, renders the build progress and splits out
    the setup hooks' logs. Between the gateway and the
@@ -168,6 +173,9 @@ removed outright when it times out.
    is regenerated with tmpfs masks (the gateway's definition is identical in both files, so compose
    leaves it running). Health gating comes from
    compose `depends_on: condition: service_healthy`.
+   Once the agent is up, and before the phase is recorded as running, the masks are verified
+   (`verifyMasks`) and the outcome of the agents' `on-start.sh` scripts is read (`checkAgentStart`;
+   claude's merges the MCP server patch); either failure tears the sandbox down.
 10. `docker attach` the agent container. Raw mode, terminal resize and Ctrl-C proxying stay the
     runtime CLI's problem, which is the main reason Hole shells out rather than using the Engine
     API.

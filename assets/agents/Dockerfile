@@ -127,6 +127,13 @@ RUN for script in /tmp/setup-scripts/*.sh; do \
 
 USER root
 
+# Agents' optional on-start.sh, run by the entrypoint at every start (see entrypoint.sh)
+RUN mkdir -p /opt/hole/agent-start && for script in /tmp/agent-installs/*/on-start.sh; do \
+      [ -f "${script}" ] || continue; \
+      agent="$(basename "$(dirname "${script}")")"; \
+      install -m 0755 "${script}" "/opt/hole/agent-start/${agent}.sh" || exit $?; \
+    done
+
 # Cleanup install scripts
 RUN rm -rf /tmp/agent-installs
 RUN rm -rf /tmp/setup-scripts

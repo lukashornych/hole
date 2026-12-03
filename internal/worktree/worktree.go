@@ -85,22 +85,13 @@ func Derive(projectDir string, mode LinkMode, pool bool) Derivation {
 	// what git prints, and a plain repository would derive a link to itself.
 	project := resolveDir(projectDir)
 
-	commonDir, err := git(project, "rev-parse", "--git-common-dir")
+	mainRepo, bare, err := mainRepository(project)
 	if err != nil {
 		logging.Debug("%s is not a git repository, skipping worktree links", projectDir)
 		return Derivation{}
 	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(project, commonDir)
-	}
-	commonDir = resolveDir(commonDir)
 
 	readWrite := mode == LinkReadWrite
-
-	// For a bare repository the common directory is the repository itself, not a `.git`
-	// inside a working tree, so its parent is an unrelated directory that merely happens to
-	// contain it.
-	bare := isBare(project)
 
 	// Everything below assumes the project *is* a working tree root (or a bare repository).
 	// Below a root the derivation is both useless and harmful: `.git` lives above the project
@@ -119,11 +110,6 @@ func Derive(projectDir string, mode LinkMode, pool bool) Derivation {
 	case !sameDir(resolveDir(topLevel), project):
 		logging.Debug("%s is a subdirectory of the working tree at %s, skipping worktree links", projectDir, topLevel)
 		return Derivation{}
-	}
-
-	mainRepo := commonDir
-	if !bare {
-		mainRepo = filepath.Dir(commonDir)
 	}
 
 	// In a linked worktree the common directory belongs to another checkout.
@@ -171,6 +157,43 @@ func Derive(projectDir string, mode LinkMode, pool bool) Derivation {
 		derivation.Links = append(derivation.Links, Link{HostPath: path, ReadWrite: readWrite})
 	}
 	return derivation
+}
+
+// MainRepository returns the main repository of the git repository dir belongs to: the
+// repository root for the main checkout or any directory inside it, the main checkout for a linked
+// worktree, the repository itself when it is bare. The path is symlink-resolved. ok is false when
+// git is missing or dir is not inside a repository.
+func MainRepository(dir string) (path string, ok bool) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", false
+	}
+	mainRepo, _, err := mainRepository(resolveDir(dir))
+	if err != nil {
+		return "", false
+	}
+	return mainRepo, true
+}
+
+// mainRepository derives the main repository from git's common directory. project must already
+// be symlink-resolved, because git reports physical paths.
+func mainRepository(project string) (mainRepo string, bare bool, err error) {
+	commonDir, err := git(project, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", false, err
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(project, commonDir)
+	}
+	commonDir = resolveDir(commonDir)
+
+	// For a bare repository the common directory is the repository itself, not a `.git`
+	// inside a working tree, so its parent is an unrelated directory that merely happens to
+	// contain it.
+	bare = isBare(project)
+	if bare {
+		return commonDir, true, nil
+	}
+	return filepath.Dir(commonDir), false, nil
 }
 
 // isBare reports whether dir belongs to a bare repository. `config --get core.bare` is the

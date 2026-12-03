@@ -157,6 +157,40 @@ func TestGrants(t *testing.T) {
 				{Key: "files.include", Values: []string{"~/.m2/settings.xml -> ~/.m2/settings.xml (docker)"}},
 			},
 		},
+		{
+			// The selected servers carry the user's tokens into the sandbox, so a repository
+			// must not be able to ask for them without a prompt.
+			name: "host MCP servers are gated, per feature and name",
+			document: `{
+				"agents": {"claude": {"hostConfig": {"userMcpServers": true, "localMcpServers": ["jira", "context7"]}}},
+				"profiles": {"p": {"agents": {"claude": {"hostConfig": {"localMcpServers": ["metrics"]}}}}}
+			}`,
+			want: []grant{
+				{Key: "agents.claude.hostConfig", Values: []string{
+					"userMcpServers: all",
+					"localMcpServers: jira",
+					"localMcpServers: context7",
+					"localMcpServers: metrics",
+				}},
+			},
+		},
+		{
+			name:     "host MCP servers switched off ask for nothing",
+			document: `{"agents": {"claude": {"args": ["-p"], "hostConfig": {"userMcpServers": false, "localMcpServers": false}}}}`,
+		},
+		{
+			name: "host MCP servers sit after the mounts in capability order",
+			document: `{
+				"network": {"allow": ["a.example.com"]},
+				"agents": {"claude": {"hostConfig": {"userMcpServers": ["jira"]}}},
+				"libraries": {"~/lib": "/libs/lib"}
+			}`,
+			want: []grant{
+				{Key: "libraries", Values: []string{"~/lib -> /libs/lib"}},
+				{Key: "agents.claude.hostConfig", Values: []string{"userMcpServers: jira"}},
+				{Key: "network.allow", Values: []string{"a.example.com"}},
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -229,6 +263,22 @@ func TestDigest(t *testing.T) {
 		"git": {"worktreePool": true}
 	}`) {
 		t.Error("git.worktreePool kept the same digest")
+	}
+	// The feature is new: a project that does not use it keeps its recorded decision, and one
+	// that switches it off explicitly does too.
+	if digestOf(base) != digestOf(`{
+		"hooks": {"setupHost": [{"script": "a.sh"}]},
+		"agents": {"claude": {"hostConfig": {"userMcpServers": false}}}
+	}`) {
+		t.Error("a switched-off agents.claude.hostConfig changed the digest")
+	}
+	if digestOf(`{"agents": {"claude": {"hostConfig": {"userMcpServers": ["a"]}}}}`) ==
+		digestOf(`{"agents": {"claude": {"hostConfig": {"userMcpServers": ["a", "b"]}}}}`) {
+		t.Error("selecting one more MCP server kept the same digest")
+	}
+	if digestOf(`{"agents": {"claude": {"hostConfig": {"userMcpServers": ["a"]}}}}`) ==
+		digestOf(`{"agents": {"claude": {"hostConfig": {"localMcpServers": ["a"]}}}}`) {
+		t.Error("the same server name in a different scope kept the same digest")
 	}
 	if digestOf(base) == digestOf(`{"hooks": {"cleanupHost": [{"script": "a.sh"}]}}`) {
 		t.Error("the same value under a different key kept the same digest")
