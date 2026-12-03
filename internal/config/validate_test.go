@@ -38,6 +38,13 @@ func TestValidateAcceptsKnownSettings(t *testing.T) {
 		`{"profiles":{"p":{"agents":{"claude":{"args":["--model","opus"]}},"dependencies":["make"]}}}`,
 		`{"container":{"agentUpdateCheck":false}}`,
 		`{"profiles":{"ci":{"container":{"agentUpdateCheck":false}}}}`,
+		// Host config propagation is claude-only and takes true, false or a list of names.
+		`{"agents":{"claude":{"hostConfig":{"userMcpServers":true}}}}`,
+		`{"agents":{"claude":{"hostConfig":{"userMcpServers":false}}}}`,
+		`{"agents":{"claude":{"hostConfig":{"localMcpServers":["jira","context7"]}}}}`,
+		`{"agents":{"claude":{"hostConfig":{"userMcpServers":true,"localMcpServers":["jira"]}}}}`,
+		`{"agents":{"claude":{"args":["--model","opus"],"hostConfig":{"userMcpServers":["a"]}}}}`,
+		`{"profiles":{"p":{"agents":{"claude":{"hostConfig":{"localMcpServers":true}}}}}}`,
 	}
 	for _, document := range valid {
 		if err := ValidateBytes([]byte(document), "test"); err != nil {
@@ -81,6 +88,16 @@ func TestValidateRejectsUnknownAndMalformedSettings(t *testing.T) {
 		"include docker not a bool":   `{"files":{"include":{"~/.npmrc":{"path":"~/.npmrc","docker":"yes"}}}}`,
 		"include empty path":          `{"files":{"include":{"~/.npmrc":{"path":""}}}}`,
 		"include empty string":        `{"files":{"include":{"~/.npmrc":""}}}`,
+		// An empty list could not switch off a lower layer (arrays concatenate); false does.
+		"mcp selection empty list":      `{"agents":{"claude":{"hostConfig":{"userMcpServers":[]}}}}`,
+		"mcp selection empty name":      `{"agents":{"claude":{"hostConfig":{"userMcpServers":[""]}}}}`,
+		"mcp selection string":          `{"agents":{"claude":{"hostConfig":{"userMcpServers":"jira"}}}}`,
+		"mcp selection duplicate":       `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a","a"]}}}}`,
+		"unknown hostConfig feature":    `{"agents":{"claude":{"hostConfig":{"oauthAccount":true}}}}`,
+		"hostConfig under codex":        `{"agents":{"codex":{"hostConfig":{"userMcpServers":true}}}}`,
+		"hostConfig under user agent":   `{"agents":{"my-agent":{"hostConfig":{"userMcpServers":true}}}}`,
+		"unknown key beside hostConfig": `{"agents":{"claude":{"hostConfig":{},"nope":true}}}`,
+		"unknown key in profile agent":  `{"profiles":{"p":{"agents":{"codex":{"nope":true}}}}}`,
 	}
 	for name, document := range invalid {
 		t.Run(name, func(t *testing.T) {

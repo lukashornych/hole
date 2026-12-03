@@ -1,7 +1,7 @@
 ---
 title: Print the merged settings for an agent and profile with `hole settings resolve`, checked by the code `hole start` uses
 date: 2026-12-02
-updated: 2026-12-02 16:00
+updated: 2026-12-03 18:00
 status: accepted
 kind: feature
 issues: []
@@ -9,7 +9,7 @@ prs: []
 areas: [internal/cli, internal/sandbox, internal/config]
 supersedes: []
 superseded-by: []
-relates: []
+relates: [2026-12-03-claude-host-config-propagation]
 ---
 
 # Print the merged settings for an agent and profile with `hole settings resolve`, checked by the code `hole start` uses
@@ -141,6 +141,10 @@ and a record that relates to this one; it would not change this output.
 - The README names 2.8.0 as the first version with the command, on the assumption that this `feat:`
   is the next minor release; correct it if the release number differs.
 - `settings create|open|get` still accept and ignore start-only options; left as is (out of scope).
+
+## Related work
+
+- [2026-12-03-claude-host-config-propagation](2026-12-03-claude-host-config-propagation.md) — keeps every host-side problem a warning, so `ResolveSettings` needed no new check.
 
 ## Timeline
 

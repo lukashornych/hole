@@ -47,6 +47,7 @@ const (
 	updateRootFile  = "update-root.sh"
 	updateUserFile  = "update-user.sh"
 	versionFile     = "version.json"
+	onStartFile     = "on-start.sh"
 )
 
 // Agent is one agent plugin.
@@ -130,6 +131,20 @@ func (a *Agent) InstallScripts() (map[string][]byte, error) {
 		scripts[name] = data
 	}
 	return scripts, nil
+}
+
+// OnStartScript returns the agent's optional on-start.sh, nil when it has none. The image build
+// installs it, and the entrypoint runs it at every start of every sandbox that has the agent
+// enabled, before the prestart hooks — whichever agent was started.
+func (a *Agent) OnStartScript() ([]byte, error) {
+	data, err := fs.ReadFile(a.Dir, onStartFile)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("agent '%s': read %s: %w", a.Name, onStartFile, err)
+	}
+	return data, nil
 }
 
 // UpdateScripts returns the agent's optional update scripts by file name. An agent without any

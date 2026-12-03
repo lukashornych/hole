@@ -452,6 +452,44 @@ Allow the marketplace domain in [network access](#network-access). For a private
 /plugin marketplace add https://{username}:{pat}@gitlab.mydomain.com/internal/claude-marketplace.git
 ```
 
+#### MCP servers from your host
+
+MCP servers you registered on the host with `claude mcp add` live in `~/.claude.json`, which the sandbox does not share (mounting it would share the whole file both ways). Hole can copy selected servers into the sandbox's own Claude configuration at every start:
+
+```json
+{
+  "agents": {
+    "claude": {
+      "hostConfig": {
+        "userMcpServers": true,
+        "localMcpServers": ["jira", "context7"]
+      }
+    }
+  }
+}
+```
+
+- `userMcpServers` — servers added with `claude mcp add --scope user` (top-level `mcpServers`).
+- `localMcpServers` — servers added with plain `claude mcp add` for the project you start (`projects[<project>].mcpServers`). Claude keys them by the main repository, so every worktree of a repository shares them. Project-scope servers (`.mcp.json`) need nothing: the project is mounted.
+- Each takes `true` (all servers), `false` (none — the way to switch off a selection from a lower settings layer) or a list of server names. Lists from several layers are combined; a project list narrows a global `true`.
+
+The copy is one-way and fresh on every start: nothing the sandbox does reaches your host's `~/.claude.json`, and a server a [`prestart` hook](#hooks) adds or removes with `claude mcp` still has the last word. On a name clash the host's definition replaces the sandbox's whole. Nothing else is copied — not your account, history, project approvals or MCP OAuth credentials (those are in the keychain or `~/.claude/.credentials.json`), so a server that uses OAuth may ask you to sign in again.
+
+**The servers carry their tokens** (`env`, `headers`, URLs) into the sandbox, where the agent can read them. The servers are copied whenever Claude is installed in the sandbox image (`container.enabledAgents`), not only for `hole start claude`: a `claude` run from a shell, a hook or another agent sees them too. A project's own settings file needs your [trust](#project-trust) for this setting.
+
+Hole checks what it copied and tells you what will not work, but changes nothing:
+
+- **stdio servers** run a command, which has to exist in the sandbox image. Hole looks for each command inside the sandbox once it is up and warns about the ones it cannot find — install them with [`dependencies`](#dependencies) or [`hooks.setup`](#hooks). A `docker` or `podman` command also needs [Docker-in-Docker](#docker-in-docker).
+- **http and sse servers** need their host in [`network.allow`](#network-access). Hole prints the hosts the allow-list does not cover as entries ready to paste (an OAuth server may need its sign-in host too, which Hole cannot know). A server registered as `localhost` (or `127.0.0.1`) points at the sandbox itself inside it; register it as `host.internal:<port>` and add that to [`network.hostGatewayDomains`](#host-gateway-domains) instead.
+
+If the servers cannot be merged into the sandbox's configuration, the start fails: you asked for servers the agent would otherwise run without. Problems on the host side — no `~/.claude.json`, a name that is not registered — only warn.
+
+`CLAUDE_CONFIG_DIR` is respected on both sides. On the host, the servers are read from `$CLAUDE_CONFIG_DIR/.claude.json` when you set the variable. In the sandbox they are merged into `$CLAUDE_CONFIG_DIR/.claude.json` when [`environment`](#environment-variables) sets it:
+
+- If that directory (or `~/.claude.json` itself) comes from your host through [`files.include`](#file-inclusions), the sandbox's Claude already reads your host's own file and its servers — Hole copies nothing and never writes to it.
+- If it lies on some other mount (a volume, a tmpfs, a library), Hole does not write there either and warns that the servers were not merged.
+- If it is a directory inside the sandbox, Hole creates it with only the servers in it; Claude then runs its first-start onboarding there, as it does without this setting.
+
 ### Gemini CLI
 
 ```shell
@@ -541,6 +579,7 @@ Any directory under `~/.hole/agents/<name>/` becomes an agent you can start:
   update-user.sh     # optional — runs as the sandbox user during an in-place update
   version.json       # optional — how to read the installed and the latest version
   command-bare.json  # optional — makes the CLI callable as `my-agent` inside the sandbox
+  on-start.sh        # optional — runs inside the sandbox at every start, before prestart hooks
 ```
 
 ```json
@@ -564,6 +603,8 @@ If your agent's CLI is not on the sandbox `PATH` by itself — typically an npm 
 ```
 
 Only the text `$HOME` (or `${HOME}`) is replaced, by the sandbox home; any other `$` stays literal. The command is always named after the agent directory. If `~/.local/bin/<agent name>` already exists when the wrapper is installed — your `install-user.sh` put something there — the image build fails with an error naming the agent; remove one of the two. Setup hooks run after the wrapper is installed, so a hook may deliberately replace it.
+
+`on-start.sh` is baked into the image and runs as the sandbox user at every start of every sandbox that has the agent enabled — whichever agent you start — after the network is up and before your [`prestart` hooks](#hooks). Keep it quick and make it do nothing when there is nothing to do: all start scripts together must finish within 10 seconds of the sandbox container starting, or the start fails. A non-zero exit stops the start; lines `warn: <text>` or `error: <text>` appended to the file named by `$HOLE_AGENT_REPORT` are shown by Hole (the last `error:` line as the reason).
 
 Names must match `^[a-z0-9][a-z0-9-]*$`, and a name that collides with a builtin agent is an error rather than a silent override. Custom agents work everywhere builtins do, including `container.enabledAgents`. Editing a custom agent's files rebuilds the image automatically — except its update files (`update-*.sh`, `version.json`), which are not part of the image.
 
@@ -663,6 +704,9 @@ HOLE_PROJECT_SETTINGS_FILE=/path/to/project-settings.json hole start claude .
     files.include — mounts host paths into the sandbox (entries marked "docker" also into the privileged Docker-in-Docker sidecar)
         ~/.ssh -> ~/.ssh
         ~/.m2/settings.xml -> ~/.m2/settings.xml (docker)
+    agents.claude.hostConfig — copies MCP servers from your ~/.claude.json, with their tokens, into the sandbox
+        userMcpServers: all
+        localMcpServers: jira
     network.allow — widens the sandbox's network allow-list
         uploads.example.com
 
@@ -677,6 +721,7 @@ Answering no starts nothing at all — no container, and none of the scripts abo
 |---|---|
 | `hooks.setupHost`, `hooks.cleanupHost` | run a script **on your host**, as you |
 | `files.include`, `libraries` | mount host paths into the sandbox — an include marked `(docker)` also into the privileged sidecar |
+| `agents.claude.hostConfig` | copy [MCP servers from your host](#mcp-servers-from-your-host), with their tokens, into the sandbox |
 | `container.docker` | add the privileged Docker-in-Docker sidecar |
 | `git.worktreePool` | create a worktree directory next to your project and mount it read-write |
 | `network.hostGatewayDomains` | reach services running on your host |

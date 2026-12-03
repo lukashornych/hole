@@ -542,3 +542,14 @@ func TestResolveEnabledChecksUpdateFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestOnStartScriptIsOptional(t *testing.T) {
+	with := &Agent{Name: "with", Dir: fstest.MapFS{"on-start.sh": {Data: []byte("#!/bin/bash\n")}}}
+	if data, err := with.OnStartScript(); err != nil || string(data) != "#!/bin/bash\n" {
+		t.Errorf("OnStartScript() = %q, %v", data, err)
+	}
+	without := &Agent{Name: "without", Dir: fstest.MapFS{"command.json": {Data: []byte(`["x"]`)}}}
+	if data, err := without.OnStartScript(); err != nil || data != nil {
+		t.Errorf("OnStartScript() without the file = %q, %v", data, err)
+	}
+}
