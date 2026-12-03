@@ -142,7 +142,8 @@ removed outright when it times out.
    same caller-chosen ID in the same project, which `claimInstanceID` cannot see before it has
    written its state.
 3. Validate and merge the settings documents (with the selected profile's chain, if any); resolve
-   the agent registry and verify the startup agent is enabled.
+   the agent registry and verify the startup agent is enabled (`resolveAgents`, shared with
+   `hole settings resolve` — [configuration](configuration.md#printing-the-merged-settings)).
 4. Resolve `cleanupHost` hooks and snapshot the merged settings into the state file, so teardown
    works even if the next step aborts.
 5. Build the egress policy and resolve the image identity. Without `-r`, adopt a sibling's

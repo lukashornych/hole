@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,16 +15,19 @@ import (
 	"github.com/lukashornych/hole/v2/internal/config"
 	"github.com/lukashornych/hole/v2/internal/hostenv"
 	"github.com/lukashornych/hole/v2/internal/logging"
+	"github.com/lukashornych/hole/v2/internal/sandbox"
 )
 
-const settingsUsage = "Usage: hole settings {create|open|get} {project {path}|global} [--overwrite|--append]"
+const settingsUsage = "Usage: hole settings {create|open|get} {project {path}|global} [--overwrite|--append]\n" +
+	"       hole settings resolve {agent}[:{profile}] {path}"
 
 // settingsIO is the process I/O the settings subcommands use, injected for tests.
 type settingsIO struct {
 	// stdin is one reader for the whole run, shared by every reopen prompt. Re-wrapping
 	// os.Stdin per prompt could swallow input buffered between loop iterations.
 	stdin *bufio.Reader
-	// stdout receives the path printed by `get` and nothing else.
+	// stdout receives the path printed by `get` or the document printed by `resolve`, and
+	// nothing else.
 	stdout io.Writer
 	// stderr receives the reopen prompt.
 	stderr io.Writer
@@ -48,9 +53,9 @@ func runSettings(inv *Invocation, sio settingsIO) int {
 	}
 	subcommand := inv.Positional[0]
 	switch subcommand {
-	case "create", "open", "get":
+	case "create", "open", "get", "resolve":
 	default:
-		logging.Error("invalid settings subcommand '%s'; expected create, open or get", subcommand)
+		logging.Error("invalid settings subcommand '%s'; expected create, open, get or resolve", subcommand)
 		return 1
 	}
 	if (inv.Overwrite || inv.Append) && subcommand != "create" {
@@ -60,6 +65,9 @@ func runSettings(inv *Invocation, sio settingsIO) int {
 	if inv.Overwrite && inv.Append {
 		logging.Error("--overwrite and --append cannot be used together")
 		return 1
+	}
+	if subcommand == "resolve" {
+		return settingsResolve(inv, sio)
 	}
 	if len(inv.Positional) == 1 {
 		logging.Error("no settings scope given; expected project or global")
@@ -277,4 +285,85 @@ func settingsGet(sio settingsIO, target settingsTarget, createHint string) int {
 	}
 	_, _ = fmt.Fprintln(sio.stdout, target.path)
 	return 0
+}
+
+// settingsResolve prints the merged settings document `hole start` would run with for the given
+// agent, profile and project, as JSON on stdout and nothing else. Values are printed exactly as
+// written, so the output can carry literal secrets and is never logged.
+func settingsResolve(inv *Invocation, sio settingsIO) int {
+	// Every option is parsed for every command; ignoring these silently would suggest they shape
+	// the printed document.
+	if option := startOnlyOption(inv); option != "" {
+		logging.Error("%s can only be used with the start command", option)
+		return 1
+	}
+	args := inv.Positional[1:]
+	switch {
+	case len(args) == 0:
+		logging.Error("no agent given")
+		logging.Info(settingsUsage)
+		return 1
+	case len(args) == 1:
+		logging.Error("no project path given")
+		logging.Info("%s — use '.' for the current directory", settingsUsage)
+		return 1
+	case len(args) > 2:
+		logging.Error("unexpected argument '%s'; %s", args[2], settingsUsage)
+		return 1
+	}
+	agentName, profile, err := parseAgentSpec(args[0])
+	if err != nil {
+		logging.Error("%v", err)
+		return 1
+	}
+	projectDir, err := hostenv.ResolveProjectDir(args[1])
+	if err != nil {
+		logging.Error("%v", err)
+		return 1
+	}
+	document, err := sandbox.ResolveSettings(hostenv.DetectHost(), projectDir, agentName, profile)
+	if err != nil {
+		logging.Error("%v", err)
+		return 1
+	}
+	// Buffered, so a failure never leaves partial output; HTML escaping off, so `&`, `<` and `>`
+	// in URLs and agent arguments come out as written.
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(document); err != nil {
+		logging.Error("encode settings: %v", err)
+		return 1
+	}
+	if _, err := sio.stdout.Write(buffer.Bytes()); err != nil {
+		logging.Error("write settings: %v", err)
+		return 1
+	}
+	return 0
+}
+
+// startOnlyOption names the first `start` option set on inv, or returns "" when none is.
+func startOnlyOption(inv *Invocation) string {
+	switch {
+	case inv.Debug:
+		return "--debug"
+	case inv.DumpNetworkAccess:
+		return "--dump-network-access"
+	case inv.Rebuild:
+		return "--rebuild"
+	case inv.Unrestricted:
+		return "--unrestricted-network"
+	case inv.WithDocker:
+		return "--with-docker"
+	case inv.TrustProject:
+		return "--trust-project"
+	case inv.UpdateAgents:
+		return "--update-agents"
+	case len(inv.Libraries) > 0:
+		return "--library"
+	case len(inv.AgentArgs) > 0:
+		return "agent arguments (after --)"
+	}
+	return ""
 }

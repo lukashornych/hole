@@ -3,7 +3,9 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -477,5 +479,191 @@ func TestSettingsGet(t *testing.T) {
 	t.Setenv("HOLE_PROJECT_SETTINGS_FILE", filepath.Dir(projectOverride))
 	if code, out := get("project", projectDir); code != 1 || out != "" {
 		t.Errorf("get project on a directory = %d, %q", code, out)
+	}
+}
+
+// writeSettings writes content to path, creating its directory.
+func writeSettings(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resolveArgs runs `hole settings resolve args...` and returns the exit code and stdout.
+func resolveArgs(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var stdout bytes.Buffer
+	code := runSettingsArgs(t, settingsIO{stdout: &stdout}, append([]string{"resolve"}, args...)...)
+	return code, stdout.String()
+}
+
+func TestSettingsResolve(t *testing.T) {
+	home := isolateSettingsEnv(t)
+	projectDir := resolvedTempDir(t)
+	writeSettings(t, filepath.Join(home, ".hole", "settings.json"),
+		`{"network":{"allow":["registry.example.com:443"]},"profiles":{"research":{"dependencies":["research"]}}}`)
+	writeSettings(t, filepath.Join(projectDir, ".hole", "settings.json"),
+		`{"dependencies":["make"],"agents":{"claude":{"args":["--append-system-prompt","a && b <c>"]}}}`)
+
+	code, out := resolveArgs(t, "claude", projectDir)
+	if code != 0 {
+		t.Fatalf("resolve = %d", code)
+	}
+	want := `{
+  "agents": {
+    "claude": {
+      "args": [
+        "--append-system-prompt",
+        "a && b <c>"
+      ]
+    }
+  },
+  "dependencies": [
+    "make"
+  ],
+  "network": {
+    "allow": [
+      "registry.example.com:443"
+    ]
+  }
+}
+`
+	if out != want {
+		t.Errorf("stdout =\n%s\nwant\n%s", out, want)
+	}
+
+	code, out = resolveArgs(t, "claude:research", projectDir)
+	if code != 0 {
+		t.Fatalf("resolve with a profile = %d", code)
+	}
+	var document map[string]any
+	if err := json.Unmarshal([]byte(out), &document); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
+	}
+	if got := fmt.Sprint(document["dependencies"]); got != "[research make]" {
+		t.Errorf("dependencies with the profile = %s", got)
+	}
+
+	t.Chdir(projectDir)
+	if code, dotOut := resolveArgs(t, "claude", "."); code != 0 || dotOut != want {
+		t.Errorf("resolve claude . = %d,\n%s", code, dotOut)
+	}
+}
+
+func TestSettingsResolveWithoutSettingsFiles(t *testing.T) {
+	isolateSettingsEnv(t)
+	if code, out := resolveArgs(t, "claude", resolvedTempDir(t)); code != 0 || out != "{}\n" {
+		t.Errorf("resolve without files = %d, %q, want 0, %q", code, out, "{}\n")
+	}
+}
+
+// TestSettingsResolveThroughRun goes through Run, whose guard against a profile outside
+// `start` must not fire for `settings resolve agent:profile` (runSettingsArgs bypasses it).
+func TestSettingsResolveThroughRun(t *testing.T) {
+	home := isolateSettingsEnv(t)
+	writeSettings(t, filepath.Join(home, ".hole", "settings.json"), `{"profiles":{"research":{"dependencies":["research"]}}}`)
+	logs := captureLogs(t)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Close() }()
+	stdout := os.Stdout
+	os.Stdout = writer
+	code := Run([]string{"settings", "resolve", "claude:research", resolvedTempDir(t)})
+	os.Stdout = stdout
+	_ = writer.Close()
+	out, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if code != 0 {
+		t.Errorf("Run = %d, logs:\n%s", code, logs)
+	}
+	if want := "{\n  \"dependencies\": [\n    \"research\"\n  ]\n}\n"; string(out) != want {
+		t.Errorf("stdout = %q, want %q (the profile applied)", out, want)
+	}
+}
+
+func TestSettingsResolveErrors(t *testing.T) {
+	home := isolateSettingsEnv(t)
+	projectDir := resolvedTempDir(t)
+	writeSettings(t, filepath.Join(home, ".hole", "settings.json"),
+		`{"container":{"enabledAgents":["codex"]},"profiles":{"research":{}}}`)
+	brokenDir := resolvedTempDir(t)
+	writeSettings(t, filepath.Join(brokenDir, ".hole", "settings.json"), `{"noSuchKey":true}`)
+	notADir := filepath.Join(t.TempDir(), "file")
+	writeSettings(t, notADir, "x")
+
+	tests := map[string]struct {
+		args    []string
+		wantLog string
+	}{
+		"no agent":         {args: nil, wantLog: "no agent given"},
+		"no path":          {args: []string{"codex"}, wantLog: "no project path given"},
+		"extra positional": {args: []string{"codex", projectDir, "extra"}, wantLog: "unexpected argument 'extra'"},
+		// The registry, not the argument count, reports this one: the positional is present.
+		"empty agent":      {args: []string{":research", projectDir}, wantLog: "no agent given"},
+		"empty profile":    {args: []string{"codex:", projectDir}, wantLog: "empty profile name"},
+		"invalid profile":  {args: []string{"codex:Bad!", projectDir}, wantLog: "invalid profile name 'Bad!'"},
+		"nonexistent path": {args: []string{"codex", filepath.Join(projectDir, "missing")}, wantLog: "does not exist"},
+		"file, not a dir":  {args: []string{"codex", notADir}, wantLog: "is not a directory"},
+		"unknown agent":    {args: []string{"nope", projectDir}, wantLog: "invalid agent 'nope'"},
+		"disabled agent":   {args: []string{"claude", projectDir}, wantLog: "not in the enabled agents list"},
+		"unknown profile":  {args: []string{"codex:nope", projectDir}, wantLog: "unknown profile 'nope'"},
+		"invalid file":     {args: []string{"codex", brokenDir}, wantLog: "project settings (.hole/settings.json)"},
+		"--append":         {args: []string{"codex", projectDir, "--append"}, wantLog: "--overwrite and --append can only be used with settings create"},
+		"--library":        {args: []string{"codex", projectDir, "--library", "/x"}, wantLog: "--library"},
+		"--with-docker":    {args: []string{"codex", projectDir, "--with-docker"}, wantLog: "--with-docker"},
+		"--trust-project":  {args: []string{"codex", projectDir, "--trust-project"}, wantLog: "--trust-project"},
+		"-d":               {args: []string{"codex", projectDir, "-d"}, wantLog: "--debug"},
+		"-r":               {args: []string{"codex", projectDir, "-r"}, wantLog: "--rebuild"},
+		"-u":               {args: []string{"codex", projectDir, "-u"}, wantLog: "--unrestricted-network"},
+		"-n":               {args: []string{"codex", projectDir, "-n"}, wantLog: "--dump-network-access"},
+		"--update-agents":  {args: []string{"codex", projectDir, "--update-agents"}, wantLog: "--update-agents"},
+		"agent arguments":  {args: []string{"codex", projectDir, "--", "--resume"}, wantLog: "agent arguments"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			code, out := resolveArgs(t, tc.args...)
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			if out != "" {
+				t.Errorf("stdout = %q, want empty", out)
+			}
+			if !strings.Contains(logs.String(), tc.wantLog) {
+				t.Errorf("logs do not mention %q:\n%s", tc.wantLog, logs)
+			}
+		})
+	}
+}
+
+// TestSettingsResolveInfoGoesToTheLog checks the HOLE_PROJECT_SETTINGS_FILE notice stays off
+// stdout, which must carry nothing but the document.
+func TestSettingsResolveInfoGoesToTheLog(t *testing.T) {
+	isolateSettingsEnv(t)
+	projectDir := resolvedTempDir(t)
+	writeSettings(t, filepath.Join(projectDir, ".hole", "settings.json"), `{"dependencies":["in-repo"]}`)
+	override := filepath.Join(t.TempDir(), "override.json")
+	writeSettings(t, override, `{"dependencies":["override"]}`)
+	t.Setenv("HOLE_PROJECT_SETTINGS_FILE", override)
+	logs := captureLogs(t)
+
+	code, out := resolveArgs(t, "claude", projectDir)
+	if code != 0 {
+		t.Fatalf("resolve = %d, logs:\n%s", code, logs)
+	}
+	if want := "{\n  \"dependencies\": [\n    \"override\"\n  ]\n}\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+	if !strings.Contains(logs.String(), "ignoring") {
+		t.Errorf("the override notice is missing from the log:\n%s", logs)
 	}
 }

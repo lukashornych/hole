@@ -215,22 +215,9 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
-	registry, err := agents.Load(host.UserAgentsDir())
+	registry, startupAgent, enabledAgents, err := resolveAgents(host, settings, opts.Agent)
 	if err != nil {
 		return 1, err
-	}
-	startupAgent, err := registry.Resolve(opts.Agent)
-	if err != nil {
-		return 1, err
-	}
-	enabledAgents, err := registry.ResolveEnabled(settings.Container.EnabledAgents)
-	if err != nil {
-		return 1, err
-	}
-	if !containsAgent(enabledAgents, startupAgent.Name) {
-		return 1, fmt.Errorf(
-			"agent '%s' is not in the enabled agents list (%s); configure it via container.enabledAgents in settings.json",
-			startupAgent.Name, strings.Join(agents.EnabledNames(enabledAgents), " "))
 	}
 
 	// The snapshot is what runs cleanupHost hooks during teardown — including in the
