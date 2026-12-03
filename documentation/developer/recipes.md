@@ -63,6 +63,27 @@ against the registry at runtime.
    is interesting.
 7. Document it in the README.
 
+## Add a host-config feature
+
+A feature that copies one more part of the host's `~/.claude.json` into the sandbox
+([agents](agents.md#host-config-propagation-claude)). Never a generic "copy these keys" path: each
+feature owns its selection, its merge and its trust rendering.
+
+1. Add the property to `hostConfig` under `agents.properties.claude` in
+   `assets/schema/settings.schema.json`, with its own value type.
+2. Add the typed field to `config.HostConfigSettings`.
+3. Select and validate it in `internal/claudeconfig`: read it shallowly, copy values byte for byte,
+   report problems as warnings that name keys and names, never values.
+4. Give it its own part of the patch file — the patch format is closed, claude's `on-start.sh`
+   understands only the shapes it was written for — and extend the fixed `jq` program in
+   `assets/agents/claude/on-start.sh`. Keep the program a pure function of the target and the patch;
+   the entrypoint stays agent-agnostic.
+5. Render it in `claudeHostConfigValues` (`internal/trust`). The rendering feeds the trust digest,
+   so it is frozen once released, and a switched-off feature must render nothing.
+6. Tests: schema, merge, `claudeconfig`, the entrypoint test in
+   `internal/sandbox/claudeconfig_entrypoint_test.go`, trust. Document it in the README's
+   *MCP servers from your host* section (or a sibling).
+
 ## Add a setting to the runtime registry
 
 `hole modify` can change only the settings in `modifiableSettings` (`internal/sandbox/modify.go`).

@@ -84,6 +84,9 @@ type composeInput struct {
 	// waiting forever for input nobody can send.
 	interactive bool
 	opts        Options
+
+	// agentDataDirs are the agents' runtime data directories for their on-start.sh, by agent name.
+	agentDataDirs map[string]string
 }
 
 // maskPlan is what the generated compose file expects of the sandbox's masks: the container paths
@@ -134,6 +137,9 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 	if in.hasPrestart {
 		agentVolumes = append(agentVolumes, compose.Binds(in.prestartDir+":/tmp/prestart-scripts:ro")...)
 	}
+	// The agent only, never the sidecar: the data may carry secrets. Directories, so nothing
+	// depends on how a runtime binds a single file.
+	agentVolumes = append(agentVolumes, compose.Binds(agentDataBinds(in.agentDataDirs)...)...)
 	// The directory masks go last, after every mount that can contain one. Exactly one of the
 	// two forms is non-empty.
 	var volumeMasks []compose.ServiceVolume

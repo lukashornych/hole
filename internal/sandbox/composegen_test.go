@@ -119,6 +119,8 @@ func TestGenerateComposeGolden(t *testing.T) {
 		// nonInteractive drops the TTY, the way a piped or CI run does.
 		nonInteractive bool
 		maskVolume     string
+		// claudeHostConfig mounts claude's runtime data directory (the MCP server patch).
+		claudeHostConfig bool
 	}{
 		{
 			name:     "minimal",
@@ -158,6 +160,16 @@ func TestGenerateComposeGolden(t *testing.T) {
 			settings:       &config.Settings{},
 			nonInteractive: true,
 		},
+		{
+			// With the sidecar, to show the patch reaches the agent only.
+			name: "claude host config",
+			settings: func() *config.Settings {
+				settings := &config.Settings{}
+				settings.Container.Docker = true
+				return settings
+			}(),
+			claudeHostConfig: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -166,6 +178,9 @@ func TestGenerateComposeGolden(t *testing.T) {
 			in := testInput(t, projectDir, runTmpDir, test.settings, test.opts)
 			in.interactive = !test.nonInteractive
 			in.maskVolume = test.maskVolume
+			if test.claudeHostConfig {
+				in.agentDataDirs = map[string]string{"claude": filepath.Join(runTmpDir, "agent-data", "claude")}
+			}
 			path, _, err := generateCompose(in)
 			if err != nil {
 				t.Fatalf("generateCompose: %v", err)

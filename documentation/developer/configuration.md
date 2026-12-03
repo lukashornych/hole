@@ -115,13 +115,15 @@ settings in it whose effect **leaves the sandbox** are gated behind a per-projec
 (`internal/trust`):
 
 `hooks.setupHost`, `hooks.cleanupHost` (host code), `files.include`, `libraries` (host paths into
-the sandbox), `container.docker` (privileged sidecar), `git.worktreePool` (creates a host directory
+the sandbox), `agents.claude.hostConfig` (MCP servers with their tokens from the host's
+`~/.claude.json` into the sandbox), `container.docker` (privileged sidecar), `git.worktreePool` (creates a host directory
 next to the project and mounts it read-write), `network.hostGatewayDomains` (services on
 the developer's machine), `hooks.setup`, `dependencies`, `container.aptMirrors` (code and
 downloads during the image build, which uses the host's unfiltered network — the mirrors are
 addresses the repository chose), `network.allow` (egress widening). Nothing else is gated:
-`files.exclude` only removes access, and `environment`, `agents.*.args`, `container.baseImage`,
-`hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary.
+`files.exclude` only removes access, and `environment`, `agents.*.args` (still ungated beside the
+gated `agents.claude.hostConfig`), `container.baseImage`, `hooks.prestart` and
+`network.subnetPool` act inside the container, which is the boundary.
 `network.bridgeNetfilterFix` does touch the host firewall, but the rule it controls is scoped to
 the sandbox's own bridge and opens nothing a sandbox does not already have — see
 [networking](networking.md#hosts-that-filter-bridged-packets-br_netfilter).
@@ -205,6 +207,20 @@ global string form and thereby opts the entry into the Docker sidecar; the rever
 the flag. Both are the expected "higher precedence wins" outcome, and neither needs special-casing.
 `libraries` behaves the same way.
 
+The boolean-or-list settings (`agents.claude.hostConfig.userMcpServers` and `localMcpServers`)
+need no special case either, but the outcome is asymmetric and accepted as such:
+
+| lower layer | higher layer | result | rule |
+|---|---|---|---|
+| `["a"]` | `["b"]` | `["a","b"]` | arrays concatenate — a higher list widens a lower one |
+| `true` | `["a"]` | `["a"]` | type mismatch — a higher list narrows a lower `true` |
+| `["a"]` | `true` | `true` | type mismatch |
+| anything | `false` | `false` | scalar overwrite — the only off switch |
+| `false` | `["a"]` | `["a"]` | type mismatch |
+
+The schema rejects an empty list (`minItems: 1`) because it could not switch anything off: it would
+concatenate to the lower list. `false` is the off switch.
+
 One exception: `agents.<name>.args` is recomputed as a plain concatenation of every contributing
 source. Generic dedup would corrupt an argument vector — `["--tool", "a", "--tool", "b"]` would
 lose its second flag and bind `b` to the first. The exception lives in `MergeWithProfile`, so
@@ -256,6 +272,10 @@ sites via `unevaluatedProperties`, which — unlike `additionalProperties` — s
 evaluated through a `$ref`. The root is `$ref: #/$defs/settings` plus `$schema` and `profiles`;
 each profile is `$ref: #/$defs/settings` plus `extends`, with `unevaluatedProperties: false`. So a
 profile accepts exactly the root keys, but not `profiles` (no nesting) and not `$schema`.
+
+`agents` uses the same technique one level down: every agent name gets `$defs/agentSettings`
+(`args`) with `unevaluatedProperties: false`, and `claude` alone adds `hostConfig` beside it. So
+`hostConfig` under any other agent is a schema error, and an unknown key beside `args` still is.
 
 Cycle and existence checks for `extends` are runtime checks; JSON Schema cannot express them.
 
@@ -596,6 +616,12 @@ a running sandbox needs them in `network.allow`.
 
 See [networking](networking.md).
 
+### `agents.claude.hostConfig`
+
+See [agents](agents.md#host-config-propagation-claude). Every host-side problem is a warning and a
+skip, so it adds no fatal check that `hole settings resolve` would have to mirror; the one fatal
+outcome — claude's `on-start.sh` could not merge the patch — happens in the container.
+
 ### `hooks.*`
 
 | Hook | Where | When | On failure |
@@ -779,6 +805,7 @@ upgrade able to replace it. Superseded gateway tags are collected by the same im
 | `files.*`, `libraries`, `git` | no — runtime mounts |
 | `network.*` | no — runtime config mounts (`bridgeNetfilterFix` acts on the host firewall at start, not on any image) |
 | `environment`, `agents.*.args` | no — compose environment / command |
+| `agents.claude.hostConfig` | no — runtime patch mounted read-only and merged by claude's `on-start.sh` (the script itself is image content, through the embedded assets) |
 | `container.memoryLimit`, `memorySwapLimit` | no — compose limits |
 | `container.agentUpdateCheck` | no — runtime only: decides whether the start compares agent versions; an accepted update changes the image *content* but never its tag (below) |
 | `container.docker`, `--with-docker` | no — sidecar only; the Docker CLI and its compose/buildx plugins are always baked in |

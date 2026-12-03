@@ -398,6 +398,13 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
+	startScripts, err := startScriptAgents(enabledAgents)
+	if err != nil {
+		return 1, err
+	}
+	claudeHostConfigDir, claudeProbe := prepareClaudeHostConfig(runTmpDir, host, settings, opts, policy,
+		dockerEnabled, enabledAgents)
+
 	if err := ensureWorktreePool(gitLayout.Pool); err != nil {
 		return 1, err
 	}
@@ -435,6 +442,9 @@ func Start(opts Options) (exitCode int, err error) {
 		gitLayout:      gitLayout,
 		interactive:    engine.IsTerminal(os.Stdin),
 		opts:           opts,
+	}
+	if claudeHostConfigDir != "" {
+		in.agentDataDirs = map[string]string{"claude": claudeHostConfigDir}
 	}
 	composeFile, masks, err := generateCompose(in)
 	if err != nil {
@@ -546,6 +556,14 @@ func Start(opts Options) (exitCode int, err error) {
 			return 1, err
 		}
 	}
+
+	// Before the phase write: a failed agent start script (claude's merges the MCP servers the user
+	// asked for) tears the sandbox down, and a sandbox about to be torn down must not be reported as
+	// running.
+	if err := checkAgentStart(containerEngine, agentContainer, startScripts); err != nil {
+		return 1, err
+	}
+	checkClaudeHostConfig(containerEngine, agentContainer, claudeProbe)
 
 	// Before collectImages, which can take seconds and must not delay the status callers poll.
 	recordPhase(store, instance, state.PhaseRunning)
@@ -1033,6 +1051,15 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 		for name, data := range scripts {
 			if err := os.WriteFile(filepath.Join(agentDir, name), data, 0o755); err != nil {
 				return "", fmt.Errorf("write install script for agent '%s': %w", agent.Name, err)
+			}
+		}
+		onStart, err := agent.OnStartScript()
+		if err != nil {
+			return "", err
+		}
+		if onStart != nil {
+			if err := os.WriteFile(filepath.Join(agentDir, "on-start.sh"), onStart, 0o755); err != nil {
+				return "", fmt.Errorf("write on-start.sh for agent '%s': %w", agent.Name, err)
 			}
 		}
 		bareCommand, err := agent.BareCommand()
