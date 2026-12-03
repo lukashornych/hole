@@ -47,7 +47,7 @@ func TestGrants(t *testing.T) {
 			name: "host-affecting settings are reported in capability order",
 			document: `{
 				"dependencies": ["maven"],
-				"container": {"docker": true},
+				"container": {"docker": true, "aptMirrors": {"amd64": ["http://a.example.com/ubuntu/"], "arm64": ["http://p.example.com/ubuntu-ports/"]}},
 				"libraries": {"~/lib": {"path": "/libs/lib", "readwrite": true}},
 				"git": {"worktreePool": true},
 				"files": {"include": {"~/.ssh": "~/.ssh"}},
@@ -68,8 +68,20 @@ func TestGrants(t *testing.T) {
 				{Key: "network.hostGatewayDomains", Values: []string{"db.local:5432"}},
 				{Key: "hooks.setup", Values: []string{".hole/setup.sh"}},
 				{Key: "dependencies", Values: []string{"maven"}},
+				{Key: "container.aptMirrors", Values: []string{"amd64: http://a.example.com/ubuntu/", "arm64: http://p.example.com/ubuntu-ports/"}},
 				{Key: "network.allow", Values: []string{"registry.npmjs.org"}},
 			},
+		},
+		{
+			name:     "apt mirrors in a profile are gated",
+			document: `{"profiles": {"cz": {"container": {"aptMirrors": {"amd64": ["http://cz.archive.ubuntu.com/ubuntu/"]}}}}}`,
+			want: []grant{
+				{Key: "container.aptMirrors", Values: []string{"amd64: http://cz.archive.ubuntu.com/ubuntu/"}},
+			},
+		},
+		{
+			name:     "empty apt mirror lists ask for nothing",
+			document: `{"container": {"aptMirrors": {"amd64": [], "arm64": []}}}`,
 		},
 		{
 			// Egress leaves the sandbox, so widening it is the repository's request to make
@@ -229,6 +241,15 @@ func TestDigest(t *testing.T) {
 		"git": {"worktreePool": true}
 	}`) {
 		t.Error("git.worktreePool kept the same digest")
+	}
+	// The build downloads from these hosts over the host's network, so a changed list asks again.
+	if digestOf(`{"container": {"aptMirrors": {"amd64": ["http://a.example.com/ubuntu/"]}}}`) ==
+		digestOf(`{"container": {"aptMirrors": {"amd64": ["http://b.example.com/ubuntu/"]}}}`) {
+		t.Error("changing an apt mirror kept the same digest")
+	}
+	if digestOf(`{"container": {"aptMirrors": {"amd64": ["http://a.example.com/ubuntu/"]}}}`) ==
+		digestOf(`{"container": {"aptMirrors": {"arm64": ["http://a.example.com/ubuntu/"]}}}`) {
+		t.Error("moving an apt mirror to the other architecture kept the same digest")
 	}
 	if digestOf(base) == digestOf(`{"hooks": {"cleanupHost": [{"script": "a.sh"}]}}`) {
 		t.Error("the same value under a different key kept the same digest")

@@ -104,6 +104,11 @@ var capabilities = []capability{
 		values: func(s *config.Settings) []string { return s.Dependencies },
 	},
 	{
+		key:    "container.aptMirrors",
+		effect: "points apt in the image build at these mirrors, over your host's network",
+		values: aptMirrorValues,
+	},
+	{
 		key:    "network.allow",
 		effect: "widens the sandbox's network allow-list",
 		values: func(s *config.Settings) []string { return s.Network.Allow },
@@ -223,6 +228,19 @@ func libraryValues(settings *config.Settings) []string {
 			value += " (read-write)"
 		}
 		values = append(values, value)
+	}
+	return values
+}
+
+// aptMirrorValues prefixes each mirror with its architecture, so the prompt shows where the
+// build of each host type will download from.
+func aptMirrorValues(settings *config.Settings) []string {
+	var values []string
+	for _, url := range settings.Container.AptMirrors.AMD64 {
+		values = append(values, "amd64: "+url)
+	}
+	for _, url := range settings.Container.AptMirrors.ARM64 {
+		values = append(values, "arm64: "+url)
 	}
 	return values
 }

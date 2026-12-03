@@ -13,6 +13,7 @@ func TestEmbeddedTreeIsComplete(t *testing.T) {
 		"agents/Dockerfile",
 		"agents/Dockerfile.update",
 		"agents/entrypoint.sh",
+		"agents/apt-mirrors.sh",
 		"agents/claude/command.json",
 		"agents/claude/allow.txt",
 		"agents/claude/update-user.sh",

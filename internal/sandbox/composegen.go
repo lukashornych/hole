@@ -186,6 +186,12 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 	if in.settings.Container.BaseImage != "" {
 		buildArgs["BASE_IMAGE"] = in.settings.Container.BaseImage
 	}
+	if mirrors := strings.Join(in.settings.Container.AptMirrors.AMD64, " "); mirrors != "" {
+		buildArgs["APT_MIRRORS_AMD64"] = mirrors
+	}
+	if mirrors := strings.Join(in.settings.Container.AptMirrors.ARM64, " "); mirrors != "" {
+		buildArgs["APT_MIRRORS_ARM64"] = mirrors
+	}
 
 	file := &compose.File{
 		Services: map[string]*compose.Service{},

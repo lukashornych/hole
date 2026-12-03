@@ -45,6 +45,9 @@ type Config struct {
 	// at an identical copy of a global script legitimately shares its image, while a
 	// project overriding it with different content legitimately does not.
 	SetupScriptShas []string `json:"setupScriptShas"`
+	// AptMirrorsAMD64 and AptMirrorsARM64 keep post-merge order, which is apt's priority.
+	AptMirrorsAMD64 []string `json:"aptMirrorsAmd64"`
+	AptMirrorsARM64 []string `json:"aptMirrorsArm64"`
 }
 
 // Normalize applies defaults so equal configurations compare equal.
@@ -61,6 +64,12 @@ func (c Config) Normalize() Config {
 	}
 	if out.SetupScriptShas == nil {
 		out.SetupScriptShas = []string{}
+	}
+	if out.AptMirrorsAMD64 == nil {
+		out.AptMirrorsAMD64 = []string{}
+	}
+	if out.AptMirrorsARM64 == nil {
+		out.AptMirrorsARM64 = []string{}
 	}
 	return out
 }
@@ -183,6 +192,9 @@ func (c Config) differingKeys(other Config) []string {
 	}
 	if !equalStrings(c.SetupScriptShas, other.SetupScriptShas) {
 		keys = append(keys, "setupScripts")
+	}
+	if !equalStrings(c.AptMirrorsAMD64, other.AptMirrorsAMD64) || !equalStrings(c.AptMirrorsARM64, other.AptMirrorsARM64) {
+		keys = append(keys, "aptMirrors")
 	}
 	return keys
 }

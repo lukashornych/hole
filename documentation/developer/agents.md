@@ -236,23 +236,27 @@ agents' install scripts. Phase order in `assets/agents/Dockerfile`:
    Ubuntu 24.04-based: the Dockerfile uses apt and removes the default `ubuntu` user).
 2. **Remove the default `ubuntu` user** — its UID (1000) is usually the one the sandbox user
    needs.
-3. **`CACHEBUST`** — everything after this re-runs on `-r`, so package and CLI versions refresh.
-4. **Base dependencies** (curl, git, iproute2, jq, nano, vim, ripgrep, ca-certificates, gnupg,
+3. **apt mirrors** — `apt-mirrors.sh` points the Ubuntu sources at `container.aptMirrors` for
+   the build's architecture (`mirror+file:` with `priority:N`, `By-Hash: no`), so every later `apt-get` uses
+   them with apt's own fallback; a no-op when the list for that architecture is empty. Before
+   `CACHEBUST`, so `-r` does not redo it.
+4. **`CACHEBUST`** — everything after this re-runs on `-r`, so package and CLI versions refresh.
+5. **Base dependencies** (curl, git, iproute2, jq, nano, vim, ripgrep, ca-certificates, gnupg,
    sudo), then `EXTRA_PACKAGES` from `dependencies`, then the Docker CLI with its compose and
    buildx plugins.
    `iproute2` is required by the entrypoint's route injection.
-5. **Root-phase agent installs** — every `agent-installs/<agent>/install-root.sh`.
-6. **Sandbox user creation** — `AGENT_USERNAME`/`AGENT_HOME`/`UID`/`GID` mirror the host user.
+6. **Root-phase agent installs** — every `agent-installs/<agent>/install-root.sh`.
+7. **Sandbox user creation** — `AGENT_USERNAME`/`AGENT_HOME`/`UID`/`GID` mirror the host user.
    `useradd -l` avoids a huge sparse lastlog entry when the host UID is very high (WSL).
    Passwordless sudo.
-7. **User-phase agent installs**, with `BASH_ENV=~/.bash_env` set up so nvm-installed tools work
+8. **User-phase agent installs**, with `BASH_ENV=~/.bash_env` set up so nvm-installed tools work
    in the non-interactive shells agents use.
-8. **Bare-name wrappers** — each `agent-installs/<agent>/bare-command` (rendered from
+9. **Bare-name wrappers** — each `agent-installs/<agent>/bare-command` (rendered from
    `command-bare.json`) is installed as `~/.local/bin/<agent>`; an existing target fails the build.
-9. **Setup hooks** — `hooks.setup` scripts, copied in as `NNN-name.sh` and run in order, each
-   between `::hole-hook-begin`/`::hole-hook-end … exit=<rc>::` markers that Hole splits into
-   per-script logs ([architecture](architecture.md#hook-logs)).
-10. **Entrypoint** — `assets/agents/entrypoint.sh`: point the default route at the gateway, run
+10. **Setup hooks** — `hooks.setup` scripts, copied in as `NNN-name.sh` and run in order, each
+    between `::hole-hook-begin`/`::hole-hook-end … exit=<rc>::` markers that Hole splits into
+    per-script logs ([architecture](architecture.md#hook-logs)).
+11. **Entrypoint** — `assets/agents/entrypoint.sh`: point the default route at the gateway, run
     any mounted `/tmp/prestart-scripts/*` in order (with the same markers; the first failing script
     ends the container with its exit code), then `exec` the agent command.
 

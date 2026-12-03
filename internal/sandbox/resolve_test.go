@@ -87,6 +87,14 @@ func TestResolveSettings(t *testing.T) {
 			agent: "claude",
 			want:  `{"agents":{"claude":{"args":[]}}}`,
 		},
+		"apt mirrors put the project first": {
+			files: files{
+				global:  `{"container":{"aptMirrors":{"amd64":["http://global/","http://shared/"]}}}`,
+				project: `{"container":{"aptMirrors":{"amd64":["http://shared/","http://project/"]}}}`,
+			},
+			agent: "claude",
+			want:  `{"container":{"aptMirrors":{"amd64":["http://shared/","http://project/","http://global/"]}}}`,
+		},
 		// Order follows MergeWithProfile: global base, global overlays, project base, project overlays.
 		"global profile extends a project profile; profiles key stripped": {
 			files: files{

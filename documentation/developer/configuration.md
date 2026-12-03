@@ -117,8 +117,9 @@ settings in it whose effect **leaves the sandbox** are gated behind a per-projec
 `hooks.setupHost`, `hooks.cleanupHost` (host code), `files.include`, `libraries` (host paths into
 the sandbox), `container.docker` (privileged sidecar), `git.worktreePool` (creates a host directory
 next to the project and mounts it read-write), `network.hostGatewayDomains` (services on
-the developer's machine), `hooks.setup`, `dependencies` (code during the image build, which uses
-the host's unfiltered network), `network.allow` (egress widening). Nothing else is gated:
+the developer's machine), `hooks.setup`, `dependencies`, `container.aptMirrors` (code and
+downloads during the image build, which uses the host's unfiltered network — the mirrors are
+addresses the repository chose), `network.allow` (egress widening). Nothing else is gated:
 `files.exclude` only removes access, and `environment`, `agents.*.args`, `container.baseImage`,
 `hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary.
 `network.bridgeNetfilterFix` does touch the host firewall, but the rule it controls is scoped to
@@ -209,6 +210,13 @@ source. Generic dedup would corrupt an argument vector — `["--tool", "a", "--t
 lose its second flag and bind `b` to the first. The exception lives in `MergeWithProfile`, so
 **every** merge goes through it: with no profile selected the chain is simply empty, which
 degenerates to the plain two-way merge and keeps the argument handling.
+
+A second exception, in the same place: `container.aptMirrors.<arch>` concatenates in **reverse**
+application order (project overlays leaf first, project base, global overlays leaf first, global
+base), deduplicated by first occurrence. The list order is apt's priority, and the generic rule
+would put the global mirrors in front of the project's. A mirror both files list keeps the
+project's position. Each architecture is recomputed independently, an empty list stays `[]`, and
+an architecture no source names is not created.
 
 ## Profiles
 
@@ -562,6 +570,28 @@ working tree has no working-tree convention for a pool to belong to.
 Joined into the `EXTRA_PACKAGES` build arg. apt runs during the image build, which uses the host's
 network, so the Ubuntu repositories do **not** need to be in `network.allow`.
 
+### `container.aptMirrors`
+
+Two lists, `amd64` and `arm64`, passed unchanged as the `APT_MIRRORS_AMD64` / `APT_MIRRORS_ARM64`
+build args (space-separated, only when non-empty). The build step `assets/agents/apt-mirrors.sh`
+picks the list by `dpkg --print-architecture` — Hole cannot pick it, because it does not know the
+daemon's architecture (`DOCKER_HOST` may be remote, Rosetta may emulate) — writes
+`/etc/apt/hole-mirrors.txt` with `<url>\tpriority:<n>` lines and replaces every `URIs:` field of
+`/etc/apt/sources.list.d/ubuntu.sources` (security included) with
+`mirror+file:/etc/apt/hole-mirrors.txt`, adding `By-Hash: no` to each of those stanzas (with
+by-hash, apt 2.8 hangs indefinitely when the first mirror cannot be reached — see the ADR
+`2026-12-03-apt-mirrors`). apt then uses the first mirror and falls over to the next
+by itself, for every later `apt-get` in the image — Docker's own `download.docker.com` source
+excepted. Without `priority:` apt would shuffle the mirrors. A set list with no `ubuntu.sources`
+(a `baseImage` older than 24.04) fails the build instead of being ignored.
+
+The schema allows only `http://` URLs without whitespace or userinfo: whitespace would break the
+build arg and the tab-separated mirror file, credentials would land in the build log, compose file
+and trust prompt, and the stock `ubuntu:24.04` has no CA certificates before the first `apt-get`, so an https mirror
+would fail silently in the first step. Package integrity comes from
+the archive signature, not from TLS. The hosts are not added to the gateway allow-list; apt inside
+a running sandbox needs them in `network.allow`.
+
 ### `network.*`
 
 See [networking](networking.md).
@@ -721,7 +751,7 @@ withholding the cache would remove a capability without removing any access. See
 Images are tagged with the first 12 hex characters of a sha1 over a manifest of:
 
 1. the **canonical image configuration** — base image, enabled agents, dependencies in merge
-   order, and the **content** hashes of the setup scripts, all normalized so "explicitly set to
+   order, the apt mirror lists in merge order, and the **content** hashes of the setup scripts, all normalized so "explicitly set to
    the default" and "not set" are indistinguishable;
 2. **host identity** — username and home always, UID/GID on Linux, so two host users sharing a
    daemon never collide;
@@ -743,6 +773,7 @@ upgrade able to replace it. Superseded gateway tags are collected by the same im
 |---|---|
 | `container.baseImage` | yes — `BASE_IMAGE` build arg |
 | `dependencies` | yes — `EXTRA_PACKAGES` build arg |
+| `container.aptMirrors` | yes — `APT_MIRRORS_AMD64` / `APT_MIRRORS_ARM64` build args; order is priority, so reordering rebuilds |
 | `container.enabledAgents` | yes — which install scripts enter the build context |
 | `hooks.setup` | yes — script *content* |
 | `files.*`, `libraries`, `git` | no — runtime mounts |

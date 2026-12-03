@@ -67,6 +67,8 @@ func TestTagChangesWithImageAffectingInputs(t *testing.T) {
 		"dependency order": func(m *Manifest) { m.Config.Dependencies = []string{"gcc", "make"} },
 		"enabled agents":   func(m *Manifest) { m.Config.EnabledAgents = []string{"claude"} },
 		"setup script":     func(m *Manifest) { m.Config.SetupScriptShas = []string{"deadbeef"} },
+		"amd64 mirrors":    func(m *Manifest) { m.Config.AptMirrorsAMD64 = []string{"http://a/"} },
+		"arm64 mirrors":    func(m *Manifest) { m.Config.AptMirrorsARM64 = []string{"http://a/"} },
 		"host username":    func(m *Manifest) { m.Host.Username = "other" },
 		"host home":        func(m *Manifest) { m.Host.Home = "/home/other" },
 		"host uid":         func(m *Manifest) { m.Host.UID = "1001" },
@@ -85,6 +87,45 @@ func TestTagChangesWithImageAffectingInputs(t *testing.T) {
 				t.Errorf("changing the %s did not change the image tag", name)
 			}
 		})
+	}
+}
+
+// TestTagChangesWithMirrorOrder: the order is apt's priority, so it is image content.
+func TestTagChangesWithMirrorOrder(t *testing.T) {
+	first := manifest()
+	first.Config.AptMirrorsAMD64 = []string{"http://a/", "http://b/"}
+	second := manifest()
+	second.Config.AptMirrorsAMD64 = []string{"http://b/", "http://a/"}
+
+	firstTag, err := first.Tag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTag, err := second.Tag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstTag == secondTag {
+		t.Error("reordering the mirrors did not change the image tag")
+	}
+}
+
+func TestTagTreatsNilAndEmptyMirrorListsAlike(t *testing.T) {
+	unset := manifest()
+	empty := manifest()
+	empty.Config.AptMirrorsAMD64 = []string{}
+	empty.Config.AptMirrorsARM64 = []string{}
+
+	unsetTag, err := unset.Tag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyTag, err := empty.Tag()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unsetTag != emptyTag {
+		t.Errorf("an empty mirror list produced a different tag: %s vs %s", unsetTag, emptyTag)
 	}
 }
 
@@ -154,6 +195,7 @@ func TestResolveNamesEveryDifferingKey(t *testing.T) {
 		"enabledAgents": func(m *Manifest) { m.Config.EnabledAgents = []string{"claude"} },
 		"dependencies":  func(m *Manifest) { m.Config.Dependencies = []string{"other"} },
 		"setupScripts":  func(m *Manifest) { m.Config.SetupScriptShas = []string{"abc"} },
+		"aptMirrors":    func(m *Manifest) { m.Config.AptMirrorsARM64 = []string{"http://a/"} },
 	}
 	for key, mutate := range cases {
 		t.Run(key, func(t *testing.T) {
