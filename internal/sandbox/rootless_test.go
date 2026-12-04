@@ -124,6 +124,30 @@ func TestRootlessOffByteIdentical(t *testing.T) {
 	// Existing TestGenerateComposeGolden pins this result against pre-feature files.
 }
 
+// Memory limits exist for the agent container; they must not turn into a sidecar prerequisite
+// that no unprivileged sidecar can meet.
+func TestRootlessMemoryLimitsStayOnAgent(t *testing.T) {
+	project, _ := fixture(t)
+	settings := &config.Settings{}
+	settings.Container.Docker = true
+	settings.Container.DockerRootless = true
+	settings.Container.MemoryLimit = "20g"
+	settings.Container.MemorySwapLimit = "26g"
+	f, _ := rootlessCompose(t, testInput(t, project, t.TempDir(), settings, Options{}))
+	if agent := f.Services["agent"]; agent.MemLimit != "20g" || agent.MemswapLimit != "26g" {
+		t.Fatalf("agent limits: %q %q", agent.MemLimit, agent.MemswapLimit)
+	}
+	sidecar := f.Services["docker"]
+	if sidecar.MemLimit != "" || sidecar.MemswapLimit != "" {
+		t.Fatalf("sidecar received agent limits: %q %q", sidecar.MemLimit, sidecar.MemswapLimit)
+	}
+	for _, v := range sidecar.Environment {
+		if strings.HasPrefix(v, "HOLE_REQUIRE_CGROUP") {
+			t.Fatalf("agent memory limits gate the sidecar: %s", v)
+		}
+	}
+}
+
 func TestRootlessSettingsPrerequisites(t *testing.T) {
 	settings := &config.Settings{}
 	settings.Container.DockerRootless = true
@@ -162,8 +186,8 @@ func TestRootlessMaterializesAllImageSources(t *testing.T) {
 // A failed prerequisite must reach the final error, not only the warnings above it.
 func TestRootlessFailureReason(t *testing.T) {
 	for _, test := range []struct{ name, logs, want string }{
-		{"cgroup prerequisite", "configuration OK\nhole rootless: resource limits require cgroup-v2 user delegation (a writable delegated cgroup, not a host cgroup mount)\n",
-			"resource limits require cgroup-v2 user delegation (a writable delegated cgroup, not a host cgroup mount)"},
+		{"userns prerequisite", "configuration OK\nhole rootless: unprivileged user namespaces are not enabled (check user.max_user_namespaces)\n",
+			"unprivileged user namespaces are not enabled (check user.max_user_namespaces)"},
 		{"last reason wins", "hole rootless: first\nnoise\nhole rootless: second\r\n", "second"},
 		{"no launcher reason", "dockerd: something else\n", ""},
 		{"empty log", "", ""},

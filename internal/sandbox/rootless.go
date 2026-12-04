@@ -121,9 +121,6 @@ func configureRootless(in composeInput, file *compose.File) error {
 	// Arbitrary project environment must not select a different daemon/helper or
 	// override the pinned configuration. Agent and hook environments are unchanged.
 	sidecar.Environment = []string{"HOME=/home/rootless", "XDG_RUNTIME_DIR=" + runtimeDir, "HOLE_GATEWAY_IP=" + in.gatewayIP}
-	if in.settings.Container.MemoryLimit != "" || in.settings.Container.MemorySwapLimit != "" {
-		sidecar.Environment = append(sidecar.Environment, "HOLE_REQUIRE_CGROUP=1")
-	}
 	sidecar.DNS = []string{in.gatewayIP}
 	sidecar.ExtraHosts = []string{"host.internal:host-gateway"}
 	sidecar.Volumes = append(sidecar.Volumes, compose.Binds(configPath+":/etc/hole/daemon.json:ro")...)

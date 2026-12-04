@@ -32,10 +32,6 @@ printf '%s\n' "$host_ip" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i !~ /
 umask 077
 sed "s/HOLE_HOST_GATEWAY_IP/$host_ip/g" /etc/hole/daemon.json > "$XDG_RUNTIME_DIR/daemon.json"
 dockerd --validate --config-file="$XDG_RUNTIME_DIR/daemon.json" || fail 'invalid generated dockerd configuration'
-if [ "${HOLE_REQUIRE_CGROUP:-0}" = 1 ]; then
-    [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup/cgroup.procs ] ||
-        fail 'resource limits require cgroup-v2 user delegation (a writable delegated cgroup, not a host cgroup mount)'
-fi
 # A fresh outer netns is created by the container runtime. Only the short-lived
 # route helper can change it. Do not start slirp until its route is in place.
 i=0

@@ -34,7 +34,6 @@ func TestRootlessLauncherPrerequisites(t *testing.T) {
 		{"malformed host gateway", "malformed", "no usable IPv4 host-gateway"},
 		{"missing host gateway", "missing-gateway", "no usable IPv4 host-gateway"},
 		{"runtime gateway in zero prefix", "zero-prefix", ""},
-		{"missing delegation", "cgroup", "resource limits require cgroup-v2 user delegation"},
 		{"valid launch", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -118,13 +117,8 @@ func TestRootlessLauncherPrerequisites(t *testing.T) {
 				// Use an impossible name, independent of tools installed on the test machine.
 				script = strings.ReplaceAll(script, "command -v \"$tool\"", `command -v "$(if [ "$tool" = slirp4netns ]; then echo hole-no-such-slirp-binary; else echo "$tool"; fi)"`)
 			}
-			requireCgroup := "0"
-			if test.fault == "cgroup" {
-				requireCgroup = "1"
-				script = strings.ReplaceAll(script, "/sys/fs/cgroup/", filepath.Join(dir, "missing-cgroup")+"/")
-			}
 			cmd := exec.Command("sh", "-c", script)
-			cmd.Env = append(os.Environ(), "HOME="+dir, "FAULT="+test.fault, "CALLS="+filepath.Join(dir, "calls"), "HOLE_GATEWAY_IP=10.222.0.53", "HOLE_REQUIRE_CGROUP="+requireCgroup, "PATH=/hostile")
+			cmd.Env = append(os.Environ(), "HOME="+dir, "FAULT="+test.fault, "CALLS="+filepath.Join(dir, "calls"), "HOLE_GATEWAY_IP=10.222.0.53", "PATH=/hostile")
 			out, err := cmd.CombinedOutput()
 			if test.want != "" {
 				if err == nil || !strings.Contains(string(out), test.want) {

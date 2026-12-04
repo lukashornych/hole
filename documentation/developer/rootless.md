@@ -96,20 +96,11 @@ Checks run inside the actual sidecar, where host/container restrictions apply:
   security policy. The `unshare -Ur` probe names userns sysctls, seccomp and
   AppArmor in its error. Hole never changes host-wide sysctls automatically.
 - Writable daemon state and a usable IPv4 host-gateway address.
-- For configured resource limits, cgroup v2 **user delegation** and a working
-  systemd cgroup driver. When `container.memoryLimit` or `memorySwapLimit` is
-  supplied, this mode conservatively requires both a writable delegated cgroup
-  and a daemon reporting `2 systemd`; otherwise startup fails explicitly rather
-  than suggesting that nested limits work. A typical container's read-only
-  cgroup mount does not meet this requirement. Hole does not mount the host's
-  entire cgroup hierarchy or provision a user service manager. Use a host/runtime
-  with delegation supplied to the sidecar, or omit limits in this profile.
 
-The last check is intentionally strict. The existing memory settings still apply
-to the agent; they do not create or delegate a nested daemon cgroup. This version
-does not automate provisioning for nested per-container limits. With no configured
-limits the daemon may report cgroup driver `none`; do not rely on nested
-`docker run --memory/--cpus` in that case.
+`container.memoryLimit` and `memorySwapLimit` apply to the agent container only,
+exactly as in the default mode; they are not a sidecar prerequisite. The sidecar
+image has no systemd, so the nested daemon reports cgroup driver `none` and cannot
+enforce per-container limits: do not rely on nested `docker run --memory/--cpus`.
 
 Any missing prerequisite aborts startup before the agent and prestart hooks run.
 Sidecar logs and health-probe output are included in startup diagnostics. There
