@@ -99,6 +99,16 @@ type ContainerSettings struct {
 	// AgentUpdateCheck compares the image's agent versions with the latest releases on start
 	// and offers an in-place update. Nil means the default, on.
 	AgentUpdateCheck *bool `json:"agentUpdateCheck"`
+	// AptMirrors are the Ubuntu mirrors the image build points apt at.
+	AptMirrors AptMirrors `json:"aptMirrors"`
+}
+
+// AptMirrors lists Ubuntu mirrors per Debian architecture, highest priority first. The build
+// picks the list by the architecture the image is actually built for, which only the daemon
+// knows, so both lists travel to the build unchanged.
+type AptMirrors struct {
+	AMD64 []string `json:"amd64"`
+	ARM64 []string `json:"arm64"`
 }
 
 // HookSettings holds the lifecycle hook scripts. Every entry may be a literal path or a
@@ -124,6 +134,44 @@ type AgentSettings struct {
 	// Args are prepended to the arguments given after `--`, so an ad-hoc flag has the final
 	// say on any value flag they set.
 	Args []string `json:"args"`
+	// HostConfig is only valid under `claude` (the schema rejects it elsewhere).
+	HostConfig HostConfigSettings `json:"hostConfig"`
+}
+
+// HostConfigSettings selects what is copied from the host's ~/.claude.json into the sandbox's
+// at start. Each field is one feature Hole implements, never a raw JSON key: a new feature needs
+// its own selection, merge and trust rendering.
+type HostConfigSettings struct {
+	// UserMcpServers selects from the top-level `mcpServers` (`claude mcp add --scope user`).
+	UserMcpServers ServerSelection `json:"userMcpServers"`
+	// LocalMcpServers selects from `projects[<project>].mcpServers` (`claude mcp add`).
+	LocalMcpServers ServerSelection `json:"localMcpServers"`
+}
+
+// ServerSelection is `true` (every server), `false` or absent (none) or a list of names.
+type ServerSelection struct {
+	All   bool
+	Names []string
+}
+
+// UnmarshalJSON accepts a boolean or an array of names.
+func (s *ServerSelection) UnmarshalJSON(data []byte) error {
+	var asBool bool
+	if err := json.Unmarshal(data, &asBool); err == nil {
+		*s = ServerSelection{All: asBool}
+		return nil
+	}
+	var asNames []string
+	if err := json.Unmarshal(data, &asNames); err != nil {
+		return fmt.Errorf("server selection must be a boolean or a list of names: %w", err)
+	}
+	*s = ServerSelection{Names: asNames}
+	return nil
+}
+
+// Enabled reports whether the selection copies anything at all.
+func (s ServerSelection) Enabled() bool {
+	return s.All || len(s.Names) > 0
 }
 
 // Settings is the merged, typed settings document.
@@ -145,6 +193,14 @@ func (s *Settings) AgentArgs(agent string) []string {
 		return nil
 	}
 	return s.Agents[agent].Args
+}
+
+// ClaudeHostConfig returns what is selected for copying from the host's ~/.claude.json.
+func (s *Settings) ClaudeHostConfig() HostConfigSettings {
+	if s.Agents == nil {
+		return HostConfigSettings{}
+	}
+	return s.Agents["claude"].HostConfig
 }
 
 // Document is a raw settings document as read from disk, kept untyped so merging can stay

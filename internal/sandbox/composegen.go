@@ -17,12 +17,12 @@ import (
 
 // dindImage is the Docker-in-Docker sidecar, pinned by digest: a floating tag would let the
 // daemon inside every sandbox change under a fixed Hole version. This digest is the
-// `docker:dind-rootless` multi-arch index (linux/amd64 + linux/arm64) as published on
-// 2026-08-06. The reference deliberately carries no tag — the digest alone identifies the image,
-// and a tag beside it is redundant information that can silently drift out of sync — so the tag
-// lives in this comment instead. Refreshing it is a deliberate step, see
+// `docker:dind-rootless` multi-arch index (linux/amd64 + linux/arm64, Docker Engine 29.10.1) as
+// published on 2026-11-25. The reference deliberately carries no tag — the digest alone
+// identifies the image, and a tag beside it is redundant information that can silently drift out
+// of sync — so the tag lives in this comment instead. Refreshing it is a deliberate step, see
 // documentation/developer/build-and-release.md.
-const dindImage = "docker@sha256:7451e3dc398b11ba2d8183bb7915402683e3d32e5ec8cef835c215f314a65fef"
+const dindImage = "docker@sha256:5e9c9ba41ba85de700f2b27e8fca05e85c05c68a5412ac7fd790b07fe039262f"
 
 // dindDataRoot is the rootless daemon's data directory. Unlike a root daemon's
 // /var/lib/docker, the rootless entrypoint stores everything under the unprivileged user's
@@ -84,6 +84,9 @@ type composeInput struct {
 	// waiting forever for input nobody can send.
 	interactive bool
 	opts        Options
+
+	// agentDataDirs are the agents' runtime data directories for their on-start.sh, by agent name.
+	agentDataDirs map[string]string
 }
 
 // maskPlan is what the generated compose file expects of the sandbox's masks: the container paths
@@ -91,11 +94,13 @@ type composeInput struct {
 // of the mask volume the directory masks mount, which must exist before any service starts. The
 // subpaths are listed whether or not the file uses the volume, so a caller can tell whether there
 // are directory masks at all. fallbackReason is set when a mask volume was offered but the engine
-// cannot mount its subpaths, so the directories are masked with a tmpfs instead.
+// cannot mount its subpaths, so the directories are masked with a tmpfs instead. skipped are the
+// exclusions that matched nothing, for the start to report once.
 type maskPlan struct {
 	targets        []string
 	subpaths       []string
 	fallbackReason string
+	skipped        []skippedExclusion
 }
 
 // generateCompose writes the single compose file for this run and returns its path together
@@ -132,6 +137,9 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 	if in.hasPrestart {
 		agentVolumes = append(agentVolumes, compose.Binds(in.prestartDir+":/tmp/prestart-scripts:ro")...)
 	}
+	// The agent only, never the sidecar: the data may carry secrets. Directories, so nothing
+	// depends on how a runtime binds a single file.
+	agentVolumes = append(agentVolumes, compose.Binds(agentDataBinds(in.agentDataDirs)...)...)
 	// The directory masks go last, after every mount that can contain one. Exactly one of the
 	// two forms is non-empty.
 	var volumeMasks []compose.ServiceVolume
@@ -183,6 +191,12 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 	}
 	if in.settings.Container.BaseImage != "" {
 		buildArgs["BASE_IMAGE"] = in.settings.Container.BaseImage
+	}
+	if mirrors := strings.Join(in.settings.Container.AptMirrors.AMD64, " "); mirrors != "" {
+		buildArgs["APT_MIRRORS_AMD64"] = mirrors
+	}
+	if mirrors := strings.Join(in.settings.Container.AptMirrors.ARM64, " "); mirrors != "" {
+		buildArgs["APT_MIRRORS_ARM64"] = mirrors
 	}
 
 	file := &compose.File{
@@ -240,7 +254,10 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 			Dockerfile: "Dockerfile",
 			Args:       buildArgs,
 		},
-		PullPolicy:  "never",
+		PullPolicy: "never",
+		// The entrypoint execs the agent CLI, which would otherwise be PID 1 and never reap the
+		// orphans of its tool calls and hooks: they pile up as zombies for the sandbox's lifetime.
+		Init:        true,
 		StdinOpen:   in.interactive,
 		TTY:         in.interactive,
 		WorkingDir:  in.projectDir(),
@@ -354,7 +371,12 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return "", maskPlan{}, fmt.Errorf("write compose file: %w", err)
 	}
-	return path, maskPlan{targets: mounts.maskTargets(), subpaths: mounts.maskSubpaths(), fallbackReason: fallbackReason}, nil
+	return path, maskPlan{
+		targets:        mounts.maskTargets(),
+		subpaths:       mounts.maskSubpaths(),
+		fallbackReason: fallbackReason,
+		skipped:        mounts.skipped,
+	}, nil
 }
 
 func (in composeInput) projectDir() string { return in.opts.ProjectDir }

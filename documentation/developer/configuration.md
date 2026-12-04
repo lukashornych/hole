@@ -70,6 +70,31 @@ the two documents directly ([issue #53](https://github.com/lukashornych/hole/iss
   `LoadAndValidate` treats a missing file as valid. The editor runs as `sh -c '<editor> "$1"'`, so
   `EDITOR="code -w"` works and the path is never spliced into the script.
 
+### Printing the merged settings
+
+`hole settings resolve <agent>[:<profile>] <path>` (`settingsResolve` in `internal/cli/settings.go`,
+`sandbox.ResolveSettings` in `internal/sandbox/resolve.go`) prints `documents.merged` — the same
+document `Start` decodes and snapshots — for tools that wrap Hole. It is a public contract, like
+`hole list --json` ([architecture](architecture.md#hole-list---json-is-a-public-contract)).
+
+- **Same code path as `start`.** `ResolveSettings` runs `ValidateSettingsFile` →
+  `loadSettingsDocument` → `config.Decode(merged)` → `resolveAgents`, and `Start` calls the same
+  `loadSettingsDocument` and `resolveAgents`. **Invariant:** a new settings- or agent-stage check
+  added to `Start` before the engine must go through `ResolveSettings` (or `resolveAgents`) too, or
+  `resolve` stops reporting what `start` rejects.
+- **Deliberately not covered:** the trust gate, `checkSettingsFileNotExposed` (needs `--library`
+  and git worktree derivation) and everything from `buildPolicy` on. `resolve` answers "which
+  settings apply", not "will start succeed"; the README lists what exit `0` does not promise.
+- **The bare merged document, not `config.Settings`**: the struct drops schema-valid keys Go does
+  not model and adds zero values. Values are never expanded (`internal/config` never does), the
+  encoder runs with `SetEscapeHTML(false)` so `&`, `<`, `>` come out as written, and the output is
+  buffered so a failure leaves stdout empty. `applyAgentArgs` starts from `[]any{}`, so
+  `args: []` stays `[]` instead of becoming `null`, which the schema rejects.
+- **No side effects**: no `logging.Setup` (run log), no update check, no engine, no state store, no
+  trust store. The document may hold literal secrets and is never logged.
+- Start-only options and agent arguments are rejected by `settingsResolve` itself, because `Parse`
+  accepts every option for every command.
+
 ### Removed keys and migration errors
 
 `network.domainWhitelist`, `network.allowedPorts` and the scalar `hooks.setup` object were removed
@@ -90,12 +115,15 @@ settings in it whose effect **leaves the sandbox** are gated behind a per-projec
 (`internal/trust`):
 
 `hooks.setupHost`, `hooks.cleanupHost` (host code), `files.include`, `libraries` (host paths into
-the sandbox), `container.docker` (privileged sidecar), `git.worktreePool` (creates a host directory
+the sandbox), `agents.claude.hostConfig` (MCP servers with their tokens from the host's
+`~/.claude.json` into the sandbox), `container.docker` (privileged sidecar), `git.worktreePool` (creates a host directory
 next to the project and mounts it read-write), `network.hostGatewayDomains` (services on
-the developer's machine), `hooks.setup`, `dependencies` (code during the image build, which uses
-the host's unfiltered network), `network.allow` (egress widening). Nothing else is gated:
-`files.exclude` only removes access, and `environment`, `agents.*.args`, `container.baseImage`,
-`hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary.
+the developer's machine), `hooks.setup`, `dependencies`, `container.aptMirrors` (code and
+downloads during the image build, which uses the host's unfiltered network — the mirrors are
+addresses the repository chose), `network.allow` (egress widening). Nothing else is gated:
+`files.exclude` only removes access, and `environment`, `agents.*.args` (still ungated beside the
+gated `agents.claude.hostConfig`), `container.baseImage`, `hooks.prestart` and
+`network.subnetPool` act inside the container, which is the boundary.
 `network.bridgeNetfilterFix` does touch the host firewall, but the rule it controls is scoped to
 the sandbox's own bridge and opens nothing a sandbox does not already have — see
 [networking](networking.md#hosts-that-filter-bridged-packets-br_netfilter).
@@ -179,11 +207,32 @@ global string form and thereby opts the entry into the Docker sidecar; the rever
 the flag. Both are the expected "higher precedence wins" outcome, and neither needs special-casing.
 `libraries` behaves the same way.
 
+The boolean-or-list settings (`agents.claude.hostConfig.userMcpServers` and `localMcpServers`)
+need no special case either, but the outcome is asymmetric and accepted as such:
+
+| lower layer | higher layer | result | rule |
+|---|---|---|---|
+| `["a"]` | `["b"]` | `["a","b"]` | arrays concatenate — a higher list widens a lower one |
+| `true` | `["a"]` | `["a"]` | type mismatch — a higher list narrows a lower `true` |
+| `["a"]` | `true` | `true` | type mismatch |
+| anything | `false` | `false` | scalar overwrite — the only off switch |
+| `false` | `["a"]` | `["a"]` | type mismatch |
+
+The schema rejects an empty list (`minItems: 1`) because it could not switch anything off: it would
+concatenate to the lower list. `false` is the off switch.
+
 One exception: `agents.<name>.args` is recomputed as a plain concatenation of every contributing
 source. Generic dedup would corrupt an argument vector — `["--tool", "a", "--tool", "b"]` would
 lose its second flag and bind `b` to the first. The exception lives in `MergeWithProfile`, so
 **every** merge goes through it: with no profile selected the chain is simply empty, which
 degenerates to the plain two-way merge and keeps the argument handling.
+
+A second exception, in the same place: `container.aptMirrors.<arch>` concatenates in **reverse**
+application order (project overlays leaf first, project base, global overlays leaf first, global
+base), deduplicated by first occurrence. The list order is apt's priority, and the generic rule
+would put the global mirrors in front of the project's. A mirror both files list keeps the
+project's position. Each architecture is recomputed independently, an empty list stays `[]`, and
+an architecture no source names is not created.
 
 ## Profiles
 
@@ -224,6 +273,10 @@ evaluated through a `$ref`. The root is `$ref: #/$defs/settings` plus `$schema` 
 each profile is `$ref: #/$defs/settings` plus `extends`, with `unevaluatedProperties: false`. So a
 profile accepts exactly the root keys, but not `profiles` (no nesting) and not `$schema`.
 
+`agents` uses the same technique one level down: every agent name gets `$defs/agentSettings`
+(`args`) with `unevaluatedProperties: false`, and `claude` alone adds `hostConfig` beside it. So
+`hostConfig` under any other agent is a schema error, and an unknown key beside `args` still is.
+
 Cycle and existence checks for `extends` are runtime checks; JSON Schema cannot express them.
 
 ## Path resolution
@@ -241,11 +294,18 @@ Do not hand-roll path handling elsewhere; use `hostenv.Host.ResolveHostPath` /
 
 ## Error-handling policy
 
-Carried over verbatim from 1.x:
+Carried over from 1.x, except for exclusions that match nothing:
 
-- **User config problems that don't compromise the sandbox** (missing excluded path, glob with no
-  matches, missing hook script, undefined variable, missing include or library): `logging.Warn`
-  and skip.
+- **User config problems that don't compromise the sandbox** (missing hook script, undefined
+  variable, missing include or library): `logging.Warn` and skip.
+- **Exclusions that match nothing** (missing excluded path, glob with no matches) are skipped too,
+  but only collected while the mounts are built (`mountBuilder.skipped`). `Start` reports them once
+  through `reportSkippedExclusions`: one `logging.Warn` with their count and a `logging.Debug` per
+  entry, or a `logging.Warn` per entry with `--show-ignored-exclude-paths`. They are not logged
+  where they are found, because a shared global set misses in most projects and in every checkout,
+  and because the compose file is generated a second time on the tmpfs fallback. An excluded path
+  that exists but cannot be read (a dangling symlink) stays unmasked and keeps its own warning,
+  logged in place — so on the tmpfs fallback it is printed twice.
 - **Problems that make the sandbox wrong or unsafe** (schema violation, removed key, unknown
   agent or profile, malformed allow entry, colliding include targets, failed network allocation):
   return an error; the CLI prints it and exits non-zero.
@@ -333,14 +393,15 @@ mirrored onto the DinD sidecar.
 Three deliberate properties of the matching, all recorded because the failure direction favors
 exposure (see [analysis/security-audit.md](../analysis/security-audit.md), findings 9 and 10):
 
-- **A pattern that matches nothing warns and the start continues.** Exclusions are meant to be
-  written once, globally, for files only some projects have (`.env`, `**/*.pem`) — erroring would
-  make a shared default forbid every project that does not happen to contain the path. The cost is
-  that a typo hides nothing and only warns.
+- **A pattern that matches nothing is skipped and the start continues.** Exclusions are meant to
+  be written once, globally, for files only some projects have (`.env`, `**/*.pem`) — erroring
+  would make a shared default forbid every project that does not happen to contain the path. The
+  cost is that a typo hides nothing and only shows up in the count of skipped exclusions (listed
+  with `--show-ignored-exclude-paths`; see the [error-handling policy](#error-handling-policy)).
 - **Globs do not descend symlinked directories.** `config.ExpandGlob` classifies with `os.ReadDir` +
   `entry.IsDir()`, i.e. Lstat semantics, which is what bash `globstar` does — the semantics the
   matcher documents itself as implementing. So `secrets/**` matches nothing when `secrets` is a
-  symlink, and warns. A symlinked path named *directly* is excluded correctly: `addExclusions`
+  symlink, and is counted as skipped. A symlinked path named *directly* is excluded correctly: `addExclusions`
   checks existence with `Lstat` (a dangling link still warns) but decides file-vs-directory with
   `Stat`, because `/dev/null` over a directory is a mount the runtime rejects.
 - **Three sources, three scopes.** The **global** `files.exclude` (the profile-resolved
@@ -529,9 +590,37 @@ working tree has no working-tree convention for a pool to belong to.
 Joined into the `EXTRA_PACKAGES` build arg. apt runs during the image build, which uses the host's
 network, so the Ubuntu repositories do **not** need to be in `network.allow`.
 
+### `container.aptMirrors`
+
+Two lists, `amd64` and `arm64`, passed unchanged as the `APT_MIRRORS_AMD64` / `APT_MIRRORS_ARM64`
+build args (space-separated, only when non-empty). The build step `assets/agents/apt-mirrors.sh`
+picks the list by `dpkg --print-architecture` — Hole cannot pick it, because it does not know the
+daemon's architecture (`DOCKER_HOST` may be remote, Rosetta may emulate) — writes
+`/etc/apt/hole-mirrors.txt` with `<url>\tpriority:<n>` lines and replaces every `URIs:` field of
+`/etc/apt/sources.list.d/ubuntu.sources` (security included) with
+`mirror+file:/etc/apt/hole-mirrors.txt`, adding `By-Hash: no` to each of those stanzas (with
+by-hash, apt 2.8 hangs indefinitely when the first mirror cannot be reached — see the ADR
+`2026-12-03-apt-mirrors`). apt then uses the first mirror and falls over to the next
+by itself, for every later `apt-get` in the image — Docker's own `download.docker.com` source
+excepted. Without `priority:` apt would shuffle the mirrors. A set list with no `ubuntu.sources`
+(a `baseImage` older than 24.04) fails the build instead of being ignored.
+
+The schema allows only `http://` URLs without whitespace or userinfo: whitespace would break the
+build arg and the tab-separated mirror file, credentials would land in the build log, compose file
+and trust prompt, and the stock `ubuntu:24.04` has no CA certificates before the first `apt-get`, so an https mirror
+would fail silently in the first step. Package integrity comes from
+the archive signature, not from TLS. The hosts are not added to the gateway allow-list; apt inside
+a running sandbox needs them in `network.allow`.
+
 ### `network.*`
 
 See [networking](networking.md).
+
+### `agents.claude.hostConfig`
+
+See [agents](agents.md#host-config-propagation-claude). Every host-side problem is a warning and a
+skip, so it adds no fatal check that `hole settings resolve` would have to mirror; the one fatal
+outcome — claude's `on-start.sh` could not merge the patch — happens in the container.
 
 ### `hooks.*`
 
@@ -688,7 +777,7 @@ withholding the cache would remove a capability without removing any access. See
 Images are tagged with the first 12 hex characters of a sha1 over a manifest of:
 
 1. the **canonical image configuration** — base image, enabled agents, dependencies in merge
-   order, and the **content** hashes of the setup scripts, all normalized so "explicitly set to
+   order, the apt mirror lists in merge order, and the **content** hashes of the setup scripts, all normalized so "explicitly set to
    the default" and "not set" are indistinguishable;
 2. **host identity** — username and home always, UID/GID on Linux, so two host users sharing a
    daemon never collide;
@@ -710,11 +799,13 @@ upgrade able to replace it. Superseded gateway tags are collected by the same im
 |---|---|
 | `container.baseImage` | yes — `BASE_IMAGE` build arg |
 | `dependencies` | yes — `EXTRA_PACKAGES` build arg |
+| `container.aptMirrors` | yes — `APT_MIRRORS_AMD64` / `APT_MIRRORS_ARM64` build args; order is priority, so reordering rebuilds |
 | `container.enabledAgents` | yes — which install scripts enter the build context |
 | `hooks.setup` | yes — script *content* |
 | `files.*`, `libraries`, `git` | no — runtime mounts |
 | `network.*` | no — runtime config mounts (`bridgeNetfilterFix` acts on the host firewall at start, not on any image) |
 | `environment`, `agents.*.args` | no — compose environment / command |
+| `agents.claude.hostConfig` | no — runtime patch mounted read-only and merged by claude's `on-start.sh` (the script itself is image content, through the embedded assets) |
 | `container.memoryLimit`, `memorySwapLimit` | no — compose limits |
 | `container.agentUpdateCheck` | no — runtime only: decides whether the start compares agent versions; an accepted update changes the image *content* but never its tag (below) |
 | `container.docker`, `--with-docker` | no — sidecar only; the Docker CLI and its compose/buildx plugins are always baked in |

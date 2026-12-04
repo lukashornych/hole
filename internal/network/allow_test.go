@@ -508,3 +508,67 @@ func TestBuildPolicyGivesRuntimeDomainsOwnSets(t *testing.T) {
 		t.Errorf("set of a.example.com was renamed when b.example.com was added")
 	}
 }
+
+func TestPolicyAllowsEndpoint(t *testing.T) {
+	policyOf := func(t *testing.T, allow []string, hostGateway []string) Policy {
+		t.Helper()
+		var entries []Entry
+		for _, raw := range allow {
+			entry, err := ParseEntry(raw)
+			if err != nil {
+				t.Fatalf("ParseEntry(%q): %v", raw, err)
+			}
+			entries = append(entries, entry)
+		}
+		var zones []HostGatewayDomain
+		for _, raw := range hostGateway {
+			zone, err := ParseHostGatewayDomain(raw)
+			if err != nil {
+				t.Fatalf("ParseHostGatewayDomain(%q): %v", raw, err)
+			}
+			zones = append(zones, zone)
+		}
+		return BuildPolicy(entries, nil, zones, false)
+	}
+
+	tests := []struct {
+		name        string
+		allow       []string
+		hostGateway []string
+		host        string
+		port        int
+		want        bool
+	}{
+		{"exact on a default port", []string{"mcp.example.com"}, nil, "mcp.example.com", 443, true},
+		{"exact on another port", []string{"mcp.example.com"}, nil, "mcp.example.com", 8443, false},
+		{"exact with that port", []string{"mcp.example.com:8443"}, nil, "mcp.example.com", 8443, true},
+		{"case and trailing dot", []string{"mcp.example.com"}, nil, "MCP.Example.com.", 443, true},
+		{"wildcard below", []string{"*.example.com"}, nil, "mcp.example.com", 443, true},
+		{"wildcard does not cover its own host", []string{"*.example.com"}, nil, "example.com", 443, false},
+		{"wildcard on the wrong port", []string{"*.example.com:80"}, nil, "mcp.example.com", 443, false},
+		{"not listed", []string{"other.example.com"}, nil, "mcp.example.com", 443, false},
+		{"ip literal", []string{"10.0.0.5:8080"}, nil, "10.0.0.5", 8080, true},
+		{"ip in a cidr", []string{"10.0.0.0/8"}, nil, "10.1.2.3", 443, true},
+		{"ip outside the cidr", []string{"10.0.0.0/8"}, nil, "11.1.2.3", 443, false},
+		{"ip on the wrong port", []string{"10.0.0.0/8"}, nil, "10.1.2.3", 8080, false},
+		{"a domain entry does not cover an ip", []string{"mcp.example.com"}, nil, "10.0.0.5", 443, false},
+		{"host gateway zone with the port", nil, []string{"host.internal:3000"}, "host.internal", 3000, true},
+		{"host gateway zone covers names below it", nil, []string{"host.internal:3000"}, "mcp.host.internal", 3000, true},
+		{"host gateway zone without the port", nil, []string{"host.internal:3000"}, "host.internal", 3001, false},
+		// The firewall opens the union of all zones' ports on the one host gateway address.
+		{"host gateway port of another zone", nil, []string{"a.internal:3000", "b.internal:4000"}, "a.internal", 4000, true},
+		{"an allow entry does not open a host gateway name", []string{"host.internal:3001"}, []string{"host.internal:3000"}, "host.internal", 3001, false},
+		{"ipv6 literal", []string{"10.0.0.0/8"}, nil, "::1", 443, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := policyOf(t, test.allow, test.hostGateway).AllowsEndpoint(test.host, test.port); got != test.want {
+				t.Errorf("AllowsEndpoint(%s, %d) = %v, want %v", test.host, test.port, got, test.want)
+			}
+		})
+	}
+
+	if !BuildPolicy(nil, nil, nil, true).AllowsEndpoint("anything.example.com", 1234) {
+		t.Error("an unrestricted policy must allow every endpoint")
+	}
+}

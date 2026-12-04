@@ -37,6 +37,8 @@ a daemon, `make test` is not `-race`) and how to match CI locally:
 2. Add `update-user.sh` (and `update-root.sh` if the agent has system-level parts) plus
    `version.json`, so the agent takes part in [in-place updates](agents.md#in-place-agent-updates).
    If the command names a pinned Node by path, `version.json` names the same one.
+   Such an agent also gets a `command-bare.json` naming that same Node (without the yolo flags), so
+   its CLI is callable by name inside the sandbox ([agents](agents.md#plugin-contract)).
 3. Add it to the README's agent list, with its authentication mount, and its files to
    `TestEmbeddedTreeIsComplete`.
 4. `make test` — the registry test asserts every builtin has a parseable command, a non-empty
@@ -60,6 +62,27 @@ against the registry at runtime.
 6. Add a valid and an invalid example to the schema tests, and a merge test if its merge behavior
    is interesting.
 7. Document it in the README.
+
+## Add a host-config feature
+
+A feature that copies one more part of the host's `~/.claude.json` into the sandbox
+([agents](agents.md#host-config-propagation-claude)). Never a generic "copy these keys" path: each
+feature owns its selection, its merge and its trust rendering.
+
+1. Add the property to `hostConfig` under `agents.properties.claude` in
+   `assets/schema/settings.schema.json`, with its own value type.
+2. Add the typed field to `config.HostConfigSettings`.
+3. Select and validate it in `internal/claudeconfig`: read it shallowly, copy values byte for byte,
+   report problems as warnings that name keys and names, never values.
+4. Give it its own part of the patch file — the patch format is closed, claude's `on-start.sh`
+   understands only the shapes it was written for — and extend the fixed `jq` program in
+   `assets/agents/claude/on-start.sh`. Keep the program a pure function of the target and the patch;
+   the entrypoint stays agent-agnostic.
+5. Render it in `claudeHostConfigValues` (`internal/trust`). The rendering feeds the trust digest,
+   so it is frozen once released, and a switched-off feature must render nothing.
+6. Tests: schema, merge, `claudeconfig`, the entrypoint test in
+   `internal/sandbox/claudeconfig_entrypoint_test.go`, trust. Document it in the README's
+   *MCP servers from your host* section (or a sibling).
 
 ## Add a setting to the runtime registry
 
@@ -135,4 +158,6 @@ Triage strings worth recognising:
 - Schema updated for any new setting, with tests.
 - README updated for user-facing changes; these docs updated for internals; MIGRATION.md updated if
   1.x behavior changed.
+- Decision record written if the work clears the bar in `.claude/rules/adr.md`, its plan deleted,
+  and the index regenerated with `scripts/generate-adr-index.sh`.
 - Conventional commit subject (`feat:` bumps the minor version).

@@ -27,6 +27,7 @@ const runLogRetention = 7 * 24 * time.Hour
 
 const helpText = `Usage: hole {command} {agent}[:{profile}] {path} [options]
        hole settings {create|open|get} {project {path}|global} [options]
+       hole settings resolve {agent}[:{profile}] {path}
        hole modify {path} {setting} [{operation} [{value}...]] [options]
 
 Commands:
@@ -35,7 +36,8 @@ Commands:
   destroy   Remove Docker resources for a project, or all resources if no path given
   update    Update hole to the latest release
   uninstall Uninstall hole and optionally remove Docker resources
-  settings  Create, open or locate the project or global settings file
+  settings  Create, open or locate the project or global settings file, or
+                print the settings a sandbox would run with
   modify    Change a setting of a running sandbox (network.allow,
                 network.hostGatewayDomains) with add, remove, list,
                 list-blocked or edit; changes the running sandbox only
@@ -53,6 +55,8 @@ Options:
   -u, --unrestricted-network  Disable egress filtering; allow all network access
       --update-agents         Update the enabled agent CLIs inside the existing image
                                   before starting, without a full rebuild
+      --show-ignored-exclude-paths  Warn about every files.exclude entry that matched
+                                  nothing, instead of only their count; start only
       --library PATH[:MOUNT][:rw]  Mount an extra directory (repeatable). Mounted at
                                   its own host path unless MOUNT is given, and
                                   read-only unless :rw is given
@@ -101,6 +105,7 @@ Examples:
   hole settings create global --append    # add $schema to ~/.hole/settings.json
   hole settings open project .            # edit and validate .hole/settings.json
   hole settings get global                # print the global settings file path
+  hole settings resolve claude:research . # merged settings as JSON, for tools
   hole modify . network.allow add example.com:443   # allow a domain until the sandbox ends
   hole modify . network.allow list --json # effective allow list with sources
   hole modify . network.allow list-blocked          # names the sandbox was refused
@@ -126,6 +131,8 @@ type Invocation struct {
 	Libraries []string
 	// InstanceID is the --instance-id value, already format-validated; start only.
 	InstanceID string
+	// ShowIgnoredExcludePaths is --show-ignored-exclude-paths; start only.
+	ShowIgnoredExcludePaths bool
 	// JSON is --json; list only.
 	JSON bool
 	// NoGC is --no-gc; list only.
@@ -175,6 +182,8 @@ func Parse(args []string) (*Invocation, error) {
 			inv.TrustProject = true
 		case "--update-agents":
 			inv.UpdateAgents = true
+		case "--show-ignored-exclude-paths":
+			inv.ShowIgnoredExcludePaths = true
 		case "--library":
 			// The value is the next argument; the `--library=x` form is handled below.
 			expectLibrary = true
@@ -232,10 +241,11 @@ func Run(args []string) int {
 	}
 
 	// A profile selects a settings overlay for one sandbox, so it is meaningless anywhere
-	// except `start` — accepting it silently elsewhere would hide a typo.
+	// except `start` (and `settings resolve`, whose agent spec is not Positional[0]) —
+	// accepting it silently elsewhere would hide a typo.
 	if inv.Command != "start" && inv.Command != "modify" && len(inv.Positional) > 0 &&
 		strings.Contains(inv.Positional[0], ":") {
-		logging.Error("profiles can only be used with the start command")
+		logging.Error("profiles can only be used with the start and settings resolve commands")
 		return 1
 	}
 	if inv.Command != "start" && inv.Command != "modify" && inv.InstanceID != "" {
@@ -244,6 +254,10 @@ func Run(args []string) int {
 	}
 	if inv.Command != "list" && inv.Command != "modify" && inv.JSON {
 		logging.Error("--json can only be used with the list and modify commands")
+		return 1
+	}
+	if inv.Command != "start" && inv.ShowIgnoredExcludePaths {
+		logging.Error("--show-ignored-exclude-paths can only be used with the start command")
 		return 1
 	}
 	if inv.Command != "list" && inv.NoGC {
@@ -300,6 +314,19 @@ func Run(args []string) int {
 	}
 }
 
+// parseAgentSpec splits `agent[:profile]` on the first colon, so an agent name can never contain
+// one. A colon with an empty or invalid profile name is an error; the agent name itself is
+// checked later against the registry.
+func parseAgentSpec(spec string) (agent, profile string, err error) {
+	agent, profile, hasProfile := strings.Cut(spec, ":")
+	if hasProfile {
+		if err := config.ValidateProfileName(profile); err != nil {
+			return "", "", err
+		}
+	}
+	return agent, profile, nil
+}
+
 func runStart(inv *Invocation) int {
 	if len(inv.Positional) == 0 {
 		logging.Error("no agent given")
@@ -322,13 +349,10 @@ func runStart(inv *Invocation) int {
 		return 1
 	}
 
-	// The agent positional splits on the first colon, so an agent name can never contain one.
-	agentName, profile, _ := strings.Cut(inv.Positional[0], ":")
-	if profile != "" || strings.Contains(inv.Positional[0], ":") {
-		if err := config.ValidateProfileName(profile); err != nil {
-			logging.Error("%v", err)
-			return 1
-		}
+	agentName, profile, err := parseAgentSpec(inv.Positional[0])
+	if err != nil {
+		logging.Error("%v", err)
+		return 1
 	}
 
 	projectDir, err := hostenv.ResolveProjectDir(inv.Positional[1])
@@ -352,20 +376,21 @@ func runStart(inv *Invocation) int {
 	update.CheckForUpdate()
 
 	exitCode, err := sandbox.Start(sandbox.Options{
-		Agent:             agentName,
-		Profile:           profile,
-		LogFile:           logFile,
-		ProjectDir:        projectDir,
-		Debug:             inv.Debug,
-		Rebuild:           inv.Rebuild,
-		Unrestricted:      inv.Unrestricted,
-		DumpNetworkAccess: inv.DumpNetworkAccess,
-		WithDocker:        inv.WithDocker,
-		TrustProject:      inv.TrustProject,
-		UpdateAgents:      inv.UpdateAgents,
-		Libraries:         inv.Libraries,
-		AgentArgs:         inv.AgentArgs,
-		InstanceID:        inv.InstanceID,
+		Agent:                   agentName,
+		Profile:                 profile,
+		LogFile:                 logFile,
+		ProjectDir:              projectDir,
+		Debug:                   inv.Debug,
+		Rebuild:                 inv.Rebuild,
+		Unrestricted:            inv.Unrestricted,
+		DumpNetworkAccess:       inv.DumpNetworkAccess,
+		WithDocker:              inv.WithDocker,
+		TrustProject:            inv.TrustProject,
+		UpdateAgents:            inv.UpdateAgents,
+		Libraries:               inv.Libraries,
+		AgentArgs:               inv.AgentArgs,
+		InstanceID:              inv.InstanceID,
+		ShowIgnoredExcludePaths: inv.ShowIgnoredExcludePaths,
 	})
 	if err != nil {
 		logging.Error("%v", err)

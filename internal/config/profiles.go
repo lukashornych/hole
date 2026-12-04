@@ -225,6 +225,10 @@ func formatNames(names []string) string {
 // Profiles are additive only: an overlay can add to the base but never narrow it. Replace
 // and remove semantics were considered and rejected — working out effective permissions
 // would mean mentally evaluating subtraction across four sources.
+//
+// Two keys do not follow the generic array rule: `agents.<name>.args` concatenates without
+// deduplication, and `container.aptMirrors.<arch>` concatenates in reverse application order,
+// because its order is apt's priority and a higher-precedence source has to come first.
 func MergeWithProfile(global, project Document, chain []string) Document {
 	documents := []Document{baseOf(global)}
 	for _, name := range chain {
@@ -239,7 +243,54 @@ func MergeWithProfile(global, project Document, chain []string) Document {
 	// Argument vectors must not be deduplicated: `["--tool", "a", "--tool", "b"]` would lose
 	// its second flag. Recompute them as a plain concatenation of every contributing source.
 	applyAgentArgs(merged, documents)
+	applyAptMirrors(merged, documents)
 	return merged
+}
+
+// aptMirrorArchitectures are the keys of `container.aptMirrors`.
+var aptMirrorArchitectures = []string{"amd64", "arm64"}
+
+// applyAptMirrors replaces each `container.aptMirrors.<arch>` in the merged document with the
+// concatenation of that key across all sources in reverse application order, deduplicated by
+// first occurrence. A mirror listed by the project therefore keeps the project's priority even
+// when the global file lists it too.
+func applyAptMirrors(merged Document, sources []Document) {
+	mirrors := aptMirrorsOf(merged)
+	if mirrors == nil {
+		return
+	}
+	for _, arch := range aptMirrorArchitectures {
+		if _, present := mirrors[arch]; !present {
+			continue
+		}
+		// Non-nil, so an empty list stays an array and does not marshal to null.
+		list := []any{}
+		seen := map[string]bool{}
+		for i := len(sources) - 1; i >= 0; i-- {
+			entries, _ := aptMirrorsOf(sources[i])[arch].([]any)
+			for _, entry := range entries {
+				url, ok := entry.(string)
+				if !ok || seen[url] {
+					continue
+				}
+				seen[url] = true
+				list = append(list, url)
+			}
+		}
+		mirrors[arch] = list
+	}
+}
+
+func aptMirrorsOf(document Document) map[string]any {
+	if document == nil {
+		return nil
+	}
+	container, ok := document["container"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	mirrors, _ := container["aptMirrors"].(map[string]any)
+	return mirrors
 }
 
 // applyAgentArgs replaces each `agents.<name>.args` in the merged document with the plain
@@ -257,7 +308,9 @@ func applyAgentArgs(merged Document, sources []Document) {
 		if _, hasArgs := agentEntry["args"]; !hasArgs {
 			continue
 		}
-		var args []any
+		// Non-nil, so `args: []` stays an empty array and does not marshal to null, which the
+		// schema rejects.
+		args := []any{}
 		for _, source := range sources {
 			args = append(args, agentArgsOf(source, agentName)...)
 		}

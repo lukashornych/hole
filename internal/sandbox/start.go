@@ -61,6 +61,9 @@ type Options struct {
 	// InstanceID is a caller-chosen instance ID, already format-validated; empty means generate
 	// one.
 	InstanceID string
+	// ShowIgnoredExcludePaths warns about every `files.exclude` entry that matched nothing,
+	// instead of only their count.
+	ShowIgnoredExcludePaths bool
 }
 
 // errInterrupted ends a start that a signal interrupted before the agent container was up.
@@ -212,22 +215,9 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
-	registry, err := agents.Load(host.UserAgentsDir())
+	registry, startupAgent, enabledAgents, err := resolveAgents(host, settings, opts.Agent)
 	if err != nil {
 		return 1, err
-	}
-	startupAgent, err := registry.Resolve(opts.Agent)
-	if err != nil {
-		return 1, err
-	}
-	enabledAgents, err := registry.ResolveEnabled(settings.Container.EnabledAgents)
-	if err != nil {
-		return 1, err
-	}
-	if !containsAgent(enabledAgents, startupAgent.Name) {
-		return 1, fmt.Errorf(
-			"agent '%s' is not in the enabled agents list (%s); configure it via container.enabledAgents in settings.json",
-			startupAgent.Name, strings.Join(agents.EnabledNames(enabledAgents), " "))
 	}
 
 	// The snapshot is what runs cleanupHost hooks during teardown — including in the
@@ -401,7 +391,7 @@ func Start(opts Options) (exitCode int, err error) {
 		}
 	}
 
-	buildContext, err := materializeBuildContext(runTmpDir, enabledAgents, setupScripts)
+	buildContext, err := materializeBuildContext(runTmpDir, enabledAgents, setupScripts, host.Home)
 	if err != nil {
 		return 1, err
 	}
@@ -413,6 +403,13 @@ func Start(opts Options) (exitCode int, err error) {
 	if err != nil {
 		return 1, err
 	}
+
+	startScripts, err := startScriptAgents(enabledAgents)
+	if err != nil {
+		return 1, err
+	}
+	claudeHostConfigDir, claudeProbe := prepareClaudeHostConfig(runTmpDir, host, settings, opts, policy,
+		dockerEnabled, enabledAgents)
 
 	if err := ensureWorktreePool(gitLayout.Pool); err != nil {
 		return 1, err
@@ -452,10 +449,15 @@ func Start(opts Options) (exitCode int, err error) {
 		interactive:    engine.IsTerminal(os.Stdin),
 		opts:           opts,
 	}
+	if claudeHostConfigDir != "" {
+		in.agentDataDirs = map[string]string{"claude": claudeHostConfigDir}
+	}
 	composeFile, masks, err := generateCompose(in)
 	if err != nil {
 		return 1, err
 	}
+	// Reported here and not on the tmpfs regeneration below, which has the same inputs.
+	reportSkippedExclusions(masks.skipped, opts.ShowIgnoredExcludePaths)
 	switch {
 	case len(masks.subpaths) == 0:
 		// No directory is excluded, so neither the volume nor the warning is needed.
@@ -574,6 +576,14 @@ func Start(opts Options) (exitCode int, err error) {
 			return 1, err
 		}
 	}
+
+	// Before the phase write: a failed agent start script (claude's merges the MCP servers the user
+	// asked for) tears the sandbox down, and a sandbox about to be torn down must not be reported as
+	// running.
+	if err := checkAgentStart(containerEngine, agentContainer, startScripts); err != nil {
+		return 1, err
+	}
+	checkClaudeHostConfig(containerEngine, agentContainer, claudeProbe)
 
 	// Before collectImages, which can take seconds and must not delay the status callers poll.
 	recordPhase(store, instance, state.PhaseRunning)
@@ -916,6 +926,8 @@ func canonicalConfig(settings *config.Settings, _ *agents.Registry, enabledAgent
 		EnabledAgents:   agents.EnabledNames(enabledAgents),
 		Dependencies:    settings.Dependencies,
 		SetupScriptShas: setupShas,
+		AptMirrorsAMD64: settings.Container.AptMirrors.AMD64,
+		AptMirrorsARM64: settings.Container.AptMirrors.ARM64,
 	}, nil
 }
 
@@ -1028,15 +1040,16 @@ func resourceLabels(instanceName, projectName string) map[string]string {
 }
 
 // materializeBuildContext writes the embedded image build context to disk: Dockerfile,
-// entrypoint, the enabled agents' install scripts and the resolved setup scripts.
-func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, setupScripts []hooks.Script) (string, error) {
+// entrypoint, the enabled agents' install scripts and bare-name wrappers, and the resolved setup
+// scripts. sandboxHome is what `$HOME` expands to in the wrappers.
+func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, setupScripts []hooks.Script, sandboxHome string) (string, error) {
 	contextDir := filepath.Join(runTmpDir, "agent")
 	if err := os.MkdirAll(contextDir, 0o755); err != nil {
 		return "", fmt.Errorf("create build context: %w", err)
 	}
 
 	agentAssets := assets.Agents()
-	for _, name := range []string{"Dockerfile", "entrypoint.sh"} {
+	for _, name := range []string{"Dockerfile", "entrypoint.sh", "apt-mirrors.sh"} {
 		data, err := fs.ReadFile(agentAssets, name)
 		if err != nil {
 			return "", fmt.Errorf("read embedded %s: %w", name, err)
@@ -1060,6 +1073,25 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 				return "", fmt.Errorf("write install script for agent '%s': %w", agent.Name, err)
 			}
 		}
+		onStart, err := agent.OnStartScript()
+		if err != nil {
+			return "", err
+		}
+		if onStart != nil {
+			if err := os.WriteFile(filepath.Join(agentDir, "on-start.sh"), onStart, 0o755); err != nil {
+				return "", fmt.Errorf("write on-start.sh for agent '%s': %w", agent.Name, err)
+			}
+		}
+		bareCommand, err := agent.BareCommand()
+		if err != nil {
+			return "", err
+		}
+		if bareCommand != nil {
+			// No .sh suffix, so none of the Dockerfile's install-*.sh loops picks it up.
+			if err := os.WriteFile(filepath.Join(agentDir, "bare-command"), renderBareWrapper(bareCommand, sandboxHome), 0o755); err != nil {
+				return "", fmt.Errorf("write bare-name wrapper for agent '%s': %w", agent.Name, err)
+			}
+		}
 	}
 
 	setupDir := filepath.Join(contextDir, "setup-scripts")
@@ -1080,6 +1112,20 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 		}
 	}
 	return contextDir, nil
+}
+
+// renderBareWrapper renders the POSIX sh script installed as ~/.local/bin/<agent>. Only $HOME
+// is expanded: the wrapper is baked into the image, and a host variable's value would get into
+// it without changing the image hash.
+func renderBareWrapper(parts []string, sandboxHome string) []byte {
+	homeReplacer := strings.NewReplacer("${HOME}", sandboxHome, "$HOME", sandboxHome)
+	var script strings.Builder
+	script.WriteString("#!/bin/sh\nexec")
+	for _, part := range parts {
+		script.WriteString(" '" + strings.ReplaceAll(homeReplacer.Replace(part), "'", `'\''`) + "'")
+	}
+	script.WriteString(" \"$@\"\n")
+	return []byte(script.String())
 }
 
 // setupScriptFileNames are the names the setup scripts get in the build context, which the

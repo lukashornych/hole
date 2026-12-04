@@ -13,6 +13,7 @@ func TestEmbeddedTreeIsComplete(t *testing.T) {
 		"agents/Dockerfile",
 		"agents/Dockerfile.update",
 		"agents/entrypoint.sh",
+		"agents/apt-mirrors.sh",
 		"agents/claude/command.json",
 		"agents/claude/allow.txt",
 		"agents/claude/update-user.sh",
@@ -21,10 +22,12 @@ func TestEmbeddedTreeIsComplete(t *testing.T) {
 		"agents/gemini/allow.txt",
 		"agents/gemini/update-user.sh",
 		"agents/gemini/version.json",
+		"agents/gemini/command-bare.json",
 		"agents/codex/command.json",
 		"agents/codex/allow.txt",
 		"agents/codex/update-user.sh",
 		"agents/codex/version.json",
+		"agents/codex/command-bare.json",
 		"gateway/Dockerfile",
 		"gateway/entrypoint.sh",
 		"gateway/hole-bridge-netfilter",
@@ -235,5 +238,26 @@ func TestGatewayApplyOrder(t *testing.T) {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("the apply script uses %q, which fails on a missing set or an older kernel", forbidden)
 		}
+	}
+}
+
+// Image builds must not call the GitHub REST API (issue #66): its anonymous quota of 60 requests
+// per hour per IP is shared behind a NAT or VPN exit, and an exhausted one failed the build with 403.
+func TestNoAssetCallsTheGitHubAPI(t *testing.T) {
+	err := fs.WalkDir(FS, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := fs.ReadFile(FS, path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(content), "api.github.com") {
+			t.Errorf("%s calls api.github.com; resolve releases from the github.com/<repo>/releases/latest redirect instead", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

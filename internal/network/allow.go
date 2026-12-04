@@ -321,6 +321,74 @@ func (p Policy) Matches(name string) bool {
 	return false
 }
 
+// AllowsEndpoint reports whether the sandbox can reach host on port: a domain covered by an exact
+// or wildcard entry of a group that opens the port, or by a host gateway zone that lists it; an
+// IPv4 literal inside a group's static addresses or ranges for the port. Unlike Matches it
+// accounts for ports, literal addresses and host gateway zones, so it answers "will a connection
+// get through" rather than "will the name resolve".
+func (p Policy) AllowsEndpoint(host string, port int) bool {
+	if p.Unrestricted {
+		return true
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() {
+			return false
+		}
+		for _, group := range p.Groups {
+			if !slices.Contains(group.Ports, port) {
+				continue
+			}
+			for _, static := range group.Statics {
+				if prefix, err := netip.ParsePrefix(static); err == nil && prefix.Contains(addr) {
+					return true
+				}
+				if static == addr.String() {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	name := strings.TrimSuffix(strings.ToLower(host), ".")
+	if p.InHostGatewayZone(name) {
+		// A zone answers every name under it with the host gateway address, and the firewall opens
+		// the union of all zones' ports on that address, whatever the allow-list says.
+		for _, zone := range p.HostGateway {
+			if slices.Contains(zone.Ports, port) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, group := range p.Groups {
+		if !slices.Contains(group.Ports, port) {
+			continue
+		}
+		if slices.Contains(group.Exact, name) {
+			return true
+		}
+		for _, wildcard := range group.Wildcards {
+			if strings.HasSuffix(name, "."+wildcard) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// InHostGatewayZone reports whether a name resolves to the host gateway: it is a host gateway
+// domain or a name below one.
+func (p Policy) InHostGatewayZone(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	for _, zone := range p.HostGateway {
+		if domainAtOrUnder(name, zone.Domain) {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildPolicy folds allow entries into a deterministic policy: entries for the same host merge
 // their ports within a layer, hosts of one layer are grouped by identical port sets, and sets are
 // named by content so generated artifacts are reproducible and stable across runtime changes.
