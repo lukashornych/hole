@@ -54,7 +54,7 @@ func configureRootless(in composeInput, file *compose.File) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(hash, "%s\x00%s\x00", path, data)
+		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00", path, data)
 		return os.WriteFile(filepath.Join(contextDir, filepath.Base(path)), data, 0o644)
 	})
 	if err != nil {
@@ -68,7 +68,7 @@ func configureRootless(in composeInput, file *compose.File) error {
 			subID = id + 1
 		}
 	}
-	fmt.Fprintf(hash, "%s\x00%s\x00%s", dindImage, uid, gid)
+	_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%s", dindImage, uid, gid)
 	runtimeDir := "/run/user/" + uid
 	daemonConfig := map[string]any{
 		"hosts":        []string{"unix://" + runtimeDir + "/docker.sock", "tcp://0.0.0.0:2375"},

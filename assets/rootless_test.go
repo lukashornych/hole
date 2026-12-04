@@ -57,6 +57,7 @@ func TestRootlessLauncherPrerequisites(t *testing.T) {
 			write("newuidmap", "exit 0")
 			write("newgidmap", "exit 0")
 			write("docker-init", "exit 0")
+			write("nsenter", "exit 0")
 			write("unshare", `[ "$FAULT" != userns ]`)
 			write("rootlesskit", `printf '%s\n' "$@" >> "$CALLS"; [ "$FAULT" != mapping ]`)
 			write("dockerd", `[ "$FAULT" != config ]`)
