@@ -91,6 +91,44 @@ func TestMergeSemantics(t *testing.T) {
 			project: `{"network":{"allow":[]}}`,
 			want:    `{"network":{"allow":["example.com"]}}`,
 		},
+		// agents.claude.hostConfig selections take true, false or a list, and need no special
+		// case: the generic rules give the behaviour the setting documents.
+		{
+			name:    "mcp selection: lists concatenate",
+			global:  `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a"]}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"userMcpServers":["b"]}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a","b"]}}}}`,
+		},
+		{
+			name:    "mcp selection: a list narrows true",
+			global:  `{"agents":{"claude":{"hostConfig":{"userMcpServers":true}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a"]}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a"]}}}}`,
+		},
+		{
+			name:    "mcp selection: true widens a list",
+			global:  `{"agents":{"claude":{"hostConfig":{"userMcpServers":["a"]}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"userMcpServers":true}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"userMcpServers":true}}}}`,
+		},
+		{
+			name:    "mcp selection: false switches a list off",
+			global:  `{"agents":{"claude":{"hostConfig":{"localMcpServers":["a"]}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"localMcpServers":false}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"localMcpServers":false}}}}`,
+		},
+		{
+			name:    "mcp selection: false switches true off",
+			global:  `{"agents":{"claude":{"hostConfig":{"localMcpServers":true}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"localMcpServers":false}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"localMcpServers":false}}}}`,
+		},
+		{
+			name:    "mcp selection: a list replaces false",
+			global:  `{"agents":{"claude":{"hostConfig":{"localMcpServers":false}}}}`,
+			project: `{"agents":{"claude":{"hostConfig":{"localMcpServers":["a"]}}}}`,
+			want:    `{"agents":{"claude":{"hostConfig":{"localMcpServers":["a"]}}}}`,
+		},
 	}
 
 	for _, test := range tests {

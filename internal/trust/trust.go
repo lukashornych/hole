@@ -74,6 +74,11 @@ var capabilities = []capability{
 		values: libraryValues,
 	},
 	{
+		key:    "agents.claude.hostConfig",
+		effect: "copies MCP servers from your ~/.claude.json, with their tokens, into the sandbox",
+		values: claudeHostConfigValues,
+	},
+	{
 		key:    "container.docker",
 		effect: "adds the privileged Docker-in-Docker sidecar",
 		values: dockerValues,
@@ -102,6 +107,11 @@ var capabilities = []capability{
 		key:    "dependencies",
 		effect: "installs packages into the sandbox image, over your host's network",
 		values: func(s *config.Settings) []string { return s.Dependencies },
+	},
+	{
+		key:    "container.aptMirrors",
+		effect: "points apt in the image build at these mirrors, over your host's network",
+		values: aptMirrorValues,
 	},
 	{
 		key:    "network.allow",
@@ -223,6 +233,43 @@ func libraryValues(settings *config.Settings) []string {
 			value += " (read-write)"
 		}
 		values = append(values, value)
+	}
+	return values
+}
+
+// aptMirrorValues prefixes each mirror with its architecture, so the prompt shows where the
+// build of each host type will download from.
+func aptMirrorValues(settings *config.Settings) []string {
+	var values []string
+	for _, url := range settings.Container.AptMirrors.AMD64 {
+		values = append(values, "amd64: "+url)
+	}
+	for _, url := range settings.Container.AptMirrors.ARM64 {
+		values = append(values, "arm64: "+url)
+	}
+	return values
+}
+
+// claudeHostConfigValues renders the MCP server selections. The rendering feeds the digest, so it
+// is frozen: changing a word re-prompts every project that trusted it. A switched-off feature
+// renders nothing, which keeps digests recorded before the feature existed valid.
+func claudeHostConfigValues(settings *config.Settings) []string {
+	hostConfig := settings.ClaudeHostConfig()
+	var values []string
+	for _, feature := range []struct {
+		name      string
+		selection config.ServerSelection
+	}{
+		{"userMcpServers", hostConfig.UserMcpServers},
+		{"localMcpServers", hostConfig.LocalMcpServers},
+	} {
+		if feature.selection.All {
+			values = append(values, feature.name+": all")
+			continue
+		}
+		for _, name := range feature.selection.Names {
+			values = append(values, feature.name+": "+name)
+		}
 	}
 	return values
 }

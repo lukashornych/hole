@@ -215,22 +215,9 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
-	registry, err := agents.Load(host.UserAgentsDir())
+	registry, startupAgent, enabledAgents, err := resolveAgents(host, settings, opts.Agent)
 	if err != nil {
 		return 1, err
-	}
-	startupAgent, err := registry.Resolve(opts.Agent)
-	if err != nil {
-		return 1, err
-	}
-	enabledAgents, err := registry.ResolveEnabled(settings.Container.EnabledAgents)
-	if err != nil {
-		return 1, err
-	}
-	if !containsAgent(enabledAgents, startupAgent.Name) {
-		return 1, fmt.Errorf(
-			"agent '%s' is not in the enabled agents list (%s); configure it via container.enabledAgents in settings.json",
-			startupAgent.Name, strings.Join(agents.EnabledNames(enabledAgents), " "))
 	}
 
 	// The snapshot is what runs cleanupHost hooks during teardown — including in the
@@ -245,7 +232,8 @@ func Start(opts Options) (exitCode int, err error) {
 			logging.Warn("could not update the instance registry: %v", err)
 		}
 	}
-	hookEnv := hookEnvironment(host, instance)
+	dockerEnabled := settings.Container.Docker || opts.WithDocker
+	hookEnv := append(hookEnvironment(host, instance), rootlessHookEnv(settings, dockerEnabled, instanceName)...)
 	hookLogDir := hooks.RunLogDir(opts.LogFile)
 
 	policy, base, err := buildPolicy(settings, enabledAgents, opts.Unrestricted)
@@ -267,7 +255,9 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
-	dockerEnabled := settings.Container.Docker || opts.WithDocker
+	if err := validateRootlessSettings(settings, dockerEnabled, host); err != nil {
+		return 1, err
+	}
 	instance.ImageRef = imageIdentity.Reference()
 	gatewayImage := image.GatewayImage(assets.BuildInputsHash())
 	instance.GatewayImage = gatewayImage
@@ -411,6 +401,13 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
+	startScripts, err := startScriptAgents(enabledAgents)
+	if err != nil {
+		return 1, err
+	}
+	claudeHostConfigDir, claudeProbe := prepareClaudeHostConfig(runTmpDir, host, settings, opts, policy,
+		dockerEnabled, enabledAgents)
+
 	if err := ensureWorktreePool(gitLayout.Pool); err != nil {
 		return 1, err
 	}
@@ -448,6 +445,9 @@ func Start(opts Options) (exitCode int, err error) {
 		gitLayout:      gitLayout,
 		interactive:    engine.IsTerminal(os.Stdin),
 		opts:           opts,
+	}
+	if claudeHostConfigDir != "" {
+		in.agentDataDirs = map[string]string{"claude": claudeHostConfigDir}
 	}
 	composeFile, masks, err := generateCompose(in)
 	if err != nil {
@@ -515,13 +515,27 @@ func Start(opts Options) (exitCode int, err error) {
 	}
 
 	if dockerEnabled {
-		logging.Info("Starting Docker-in-Docker sidecar...")
-		if _, err := output.up(containerEngine, instanceName, composeFile, runTmpDir, opts.Rebuild, "docker"); err != nil {
+		dockerService, sidecarMode := "docker", "privileged"
+		if settings.Container.DockerRootless {
+			dockerService, sidecarMode = "docker-route", "unprivileged"
+		}
+		logging.Info("Starting Docker-in-Docker sidecar (%s)...", sidecarMode)
+		if _, err := output.up(containerEngine, instanceName, composeFile, runTmpDir, opts.Rebuild, dockerService); err != nil {
 			// Both services wait on the gateway's healthcheck, so a failure here is more often
 			// the gateway's than the service's own — report it first, and report both.
 			reportServiceStartFailure(containerEngine, instanceName, "gateway")
 			reportServiceStartFailure(containerEngine, instanceName, "docker")
+			if settings.Container.DockerRootless {
+				reportServiceStartFailure(containerEngine, instanceName, "docker-route")
+			}
 			return 1, err
+		}
+		if settings.Container.DockerRootless {
+			if err := waitRootlessReady(containerEngine, instanceName, interrupted); err != nil {
+				reportServiceStartFailure(containerEngine, instanceName, "docker")
+				reportServiceStartFailure(containerEngine, instanceName, "docker-route")
+				return 1, err
+			}
 		}
 		if interrupted() {
 			return 1, errInterrupted
@@ -559,6 +573,14 @@ func Start(opts Options) (exitCode int, err error) {
 			return 1, err
 		}
 	}
+
+	// Before the phase write: a failed agent start script (claude's merges the MCP servers the user
+	// asked for) tears the sandbox down, and a sandbox about to be torn down must not be reported as
+	// running.
+	if err := checkAgentStart(containerEngine, agentContainer, startScripts); err != nil {
+		return 1, err
+	}
+	checkClaudeHostConfig(containerEngine, agentContainer, claudeProbe)
 
 	// Before collectImages, which can take seconds and must not delay the status callers poll.
 	recordPhase(store, instance, state.PhaseRunning)
@@ -901,6 +923,8 @@ func canonicalConfig(settings *config.Settings, _ *agents.Registry, enabledAgent
 		EnabledAgents:   agents.EnabledNames(enabledAgents),
 		Dependencies:    settings.Dependencies,
 		SetupScriptShas: setupShas,
+		AptMirrorsAMD64: settings.Container.AptMirrors.AMD64,
+		AptMirrorsARM64: settings.Container.AptMirrors.ARM64,
 	}, nil
 }
 
@@ -1022,7 +1046,7 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 	}
 
 	agentAssets := assets.Agents()
-	for _, name := range []string{"Dockerfile", "entrypoint.sh"} {
+	for _, name := range []string{"Dockerfile", "entrypoint.sh", "apt-mirrors.sh"} {
 		data, err := fs.ReadFile(agentAssets, name)
 		if err != nil {
 			return "", fmt.Errorf("read embedded %s: %w", name, err)
@@ -1044,6 +1068,15 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 		for name, data := range scripts {
 			if err := os.WriteFile(filepath.Join(agentDir, name), data, 0o755); err != nil {
 				return "", fmt.Errorf("write install script for agent '%s': %w", agent.Name, err)
+			}
+		}
+		onStart, err := agent.OnStartScript()
+		if err != nil {
+			return "", err
+		}
+		if onStart != nil {
+			if err := os.WriteFile(filepath.Join(agentDir, "on-start.sh"), onStart, 0o755); err != nil {
+				return "", fmt.Errorf("write on-start.sh for agent '%s': %w", agent.Name, err)
 			}
 		}
 		bareCommand, err := agent.BareCommand()

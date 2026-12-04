@@ -181,6 +181,7 @@ hole settings open project .   # edit the project settings file, then validate i
 hole settings open global      # the same for the global settings file
 hole settings get project .    # print the path of the project settings file
 hole settings get global       # print the path of the global settings file
+hole settings resolve claude . # print the merged settings as JSON, for tools
 hole modify . network.allow add example.com   # allow a domain in the running sandbox
 hole modify . network.allow    # edit the running sandbox's allow list interactively
 hole version                   # print the installed version
@@ -249,6 +250,43 @@ Fields are stable: new ones may be added, existing ones are never renamed or rem
 `status` is `starting` from the moment the sandbox is registered until the agent container is up, then `running`. It becomes `stopping` when `hole start` receives SIGINT, SIGTERM or SIGHUP, or when teardown begins for any other reason (the agent exited, the watchdog or a cleanup took over); a sandbox that is torn down drops out of the list. A sandbox started by a Hole version without this field reports `running`. `status` is defined only by `hole list --json`: the files under `~/.hole/instances/` are not a contract and never contain `stopping`.
 
 Tools that poll should use `--no-gc`, so a poll every second does not keep the container runtime busy with cleanup.
+
+#### Machine-readable settings
+
+`hole settings resolve <agent>[:<profile>] <path>` prints the settings `hole start <agent>[:<profile>] <path>` would run with — the global file (or [`HOLE_SETTINGS_FILE`](#alternative-global-settings-file)) and the project file (or [`HOLE_PROJECT_SETTINGS_FILE`](#alternative-project-settings-file)) merged, with the [profile](#profiles) chain applied, by the same rules and the same code as `hole start` — as one indented JSON document on stdout, and nothing else. Both arguments are required; use `.` for the current directory.
+
+```sh
+hole settings resolve claude:research /path/to/project
+```
+
+```json
+{
+  "container": {
+    "enabledAgents": [
+      "claude",
+      "codex"
+    ]
+  },
+  "environment": {
+    "API_TOKEN": "$API_TOKEN"
+  },
+  "network": {
+    "allow": [
+      "registry.example.com:443"
+    ]
+  }
+}
+```
+
+- **Values exactly as written** in the files: `$VAR` and `~` are not expanded and relative paths are not resolved. Keys are sorted; arrays keep the merge order.
+- **Only what the files say.** Defaults are not filled in; with no settings file at all it prints `{}`. `profiles` is not printed (the selected profile is already applied); a `$schema` key is kept when a file has it.
+- **Literal secrets are printed.** `environment` and agent `args` hold whatever the files hold, so never log the output. A validation error on stderr can quote the offending value too (a schema pattern mismatch names it), exactly as `hole start` does.
+- **Exit `0`** with the document on stdout. Log lines — for example the notice that `HOLE_PROJECT_SETTINGS_FILE` replaces the in-repo file — go to stderr, even on success.
+- **Exit `1`**, a message on stderr and **nothing on stdout** for everything `hole start` would reject at this stage: a missing or relative `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`, invalid JSON, a schema violation or a removed key, an unknown profile or an `extends` cycle, an invalid or unknown agent, an agent that is not in `container.enabledAgents` once the profile is applied, an unknown name in `container.enabledAgents`, a custom agent directory with an invalid name or one that collides with a built-in agent, an enabled custom agent with an update script but no `version.json` (or the other way round). The messages are the ones `hole start` prints. The start options (`--library`, `--with-docker`, `-d`, …) and agent arguments after `--` are rejected too, since they do not change the printed settings.
+- **Exit `0` does not promise that `hole start` succeeds.** It does not ask the [project trust](#project-trust) question, does not check that a `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE` lies outside the project, its includes, libraries and worktrees (that depends on `--library` and git), and does not parse `network.allow`, `network.hostGatewayDomains` or `network.subnetPool` beyond the schema, resolve hook scripts, build images or check the container runtime.
+- **No side effects:** no prompt, no hooks, no container runtime call, no log file, no update check, nothing written to disk.
+
+The document follows the [settings schema](#configuration): keys are added as settings are added, and keys that are removed go through the same removed-key errors as `hole start`. Available since Hole 2.8.0. Tools that need this command should check the Hole version (`hole version`): older versions answer `hole settings resolve` with *invalid settings subcommand 'resolve'* and exit `1`, which cannot be told apart from invalid settings by the exit code.
 
 #### Stopping a sandbox from another program
 
@@ -414,6 +452,44 @@ Allow the marketplace domain in [network access](#network-access). For a private
 /plugin marketplace add https://{username}:{pat}@gitlab.mydomain.com/internal/claude-marketplace.git
 ```
 
+#### MCP servers from your host
+
+MCP servers you registered on the host with `claude mcp add` live in `~/.claude.json`, which the sandbox does not share (mounting it would share the whole file both ways). Hole can copy selected servers into the sandbox's own Claude configuration at every start:
+
+```json
+{
+  "agents": {
+    "claude": {
+      "hostConfig": {
+        "userMcpServers": true,
+        "localMcpServers": ["jira", "context7"]
+      }
+    }
+  }
+}
+```
+
+- `userMcpServers` — servers added with `claude mcp add --scope user` (top-level `mcpServers`).
+- `localMcpServers` — servers added with plain `claude mcp add` for the project you start (`projects[<project>].mcpServers`). Claude keys them by the main repository, so every worktree of a repository shares them. Project-scope servers (`.mcp.json`) need nothing: the project is mounted.
+- Each takes `true` (all servers), `false` (none — the way to switch off a selection from a lower settings layer) or a list of server names. Lists from several layers are combined; a project list narrows a global `true`.
+
+The copy is one-way and fresh on every start: nothing the sandbox does reaches your host's `~/.claude.json`, and a server a [`prestart` hook](#hooks) adds or removes with `claude mcp` still has the last word. On a name clash the host's definition replaces the sandbox's whole. Nothing else is copied — not your account, history, project approvals or MCP OAuth credentials (those are in the keychain or `~/.claude/.credentials.json`), so a server that uses OAuth may ask you to sign in again.
+
+**The servers carry their tokens** (`env`, `headers`, URLs) into the sandbox, where the agent can read them. The servers are copied whenever Claude is installed in the sandbox image (`container.enabledAgents`), not only for `hole start claude`: a `claude` run from a shell, a hook or another agent sees them too. A project's own settings file needs your [trust](#project-trust) for this setting.
+
+Hole checks what it copied and tells you what will not work, but changes nothing:
+
+- **stdio servers** run a command, which has to exist in the sandbox image. Hole looks for each command inside the sandbox once it is up and warns about the ones it cannot find — install them with [`dependencies`](#dependencies) or [`hooks.setup`](#hooks). A `docker` or `podman` command also needs [Docker-in-Docker](#docker-in-docker).
+- **http and sse servers** need their host in [`network.allow`](#network-access). Hole prints the hosts the allow-list does not cover as entries ready to paste (an OAuth server may need its sign-in host too, which Hole cannot know). A server registered as `localhost` (or `127.0.0.1`) points at the sandbox itself inside it; register it as `host.internal:<port>` and add that to [`network.hostGatewayDomains`](#host-gateway-domains) instead.
+
+If the servers cannot be merged into the sandbox's configuration, the start fails: you asked for servers the agent would otherwise run without. Problems on the host side — no `~/.claude.json`, a name that is not registered — only warn.
+
+`CLAUDE_CONFIG_DIR` is respected on both sides. On the host, the servers are read from `$CLAUDE_CONFIG_DIR/.claude.json` when you set the variable. In the sandbox they are merged into `$CLAUDE_CONFIG_DIR/.claude.json` when [`environment`](#environment-variables) sets it:
+
+- If that directory (or `~/.claude.json` itself) comes from your host through [`files.include`](#file-inclusions), the sandbox's Claude already reads your host's own file and its servers — Hole copies nothing and never writes to it.
+- If it lies on some other mount (a volume, a tmpfs, a library), Hole does not write there either and warns that the servers were not merged.
+- If it is a directory inside the sandbox, Hole creates it with only the servers in it; Claude then runs its first-start onboarding there, as it does without this setting.
+
 ### Gemini CLI
 
 ```shell
@@ -503,6 +579,7 @@ Any directory under `~/.hole/agents/<name>/` becomes an agent you can start:
   update-user.sh     # optional — runs as the sandbox user during an in-place update
   version.json       # optional — how to read the installed and the latest version
   command-bare.json  # optional — makes the CLI callable as `my-agent` inside the sandbox
+  on-start.sh        # optional — runs inside the sandbox at every start, before prestart hooks
 ```
 
 ```json
@@ -526,6 +603,8 @@ If your agent's CLI is not on the sandbox `PATH` by itself — typically an npm 
 ```
 
 Only the text `$HOME` (or `${HOME}`) is replaced, by the sandbox home; any other `$` stays literal. The command is always named after the agent directory. If `~/.local/bin/<agent name>` already exists when the wrapper is installed — your `install-user.sh` put something there — the image build fails with an error naming the agent; remove one of the two. Setup hooks run after the wrapper is installed, so a hook may deliberately replace it.
+
+`on-start.sh` is baked into the image and runs as the sandbox user at every start of every sandbox that has the agent enabled — whichever agent you start — after the network is up and before your [`prestart` hooks](#hooks). Keep it quick and make it do nothing when there is nothing to do: all start scripts together must finish within 10 seconds of the sandbox container starting, or the start fails. A non-zero exit stops the start; lines `warn: <text>` or `error: <text>` appended to the file named by `$HOLE_AGENT_REPORT` are shown by Hole (the last `error:` line as the reason).
 
 Names must match `^[a-z0-9][a-z0-9-]*$`, and a name that collides with a builtin agent is an error rather than a silent override. Custom agents work everywhere builtins do, including `container.enabledAgents`. Editing a custom agent's files rebuilds the image automatically — except its update files (`update-*.sh`, `version.json`), which are not part of the image.
 
@@ -574,7 +653,9 @@ Add the schema reference for editor completion:
 
 `hole settings get project .` (or `get global`) prints the absolute path of the settings file `hole start` would read, and nothing else, so wrappers can use `"$(hole settings get project .)"`. It exits non-zero when the file does not exist.
 
-All three act on the file `hole start` reads, including the file named by `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`. Only `create` writes a missing file.
+`hole settings resolve claude .` (or `claude:research .` for a profile) prints the merged settings a sandbox for that agent and project would run with, as JSON; see [Machine-readable settings](#machine-readable-settings).
+
+`create`, `open` and `get` act on the file `hole start` reads, including the file named by `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`; `resolve` reads both files the same way. Only `create` writes a missing file.
 
 All path-valued settings support `$VAR`/`${VAR}` expansion, `~/` (your home on the host side, the sandbox home on the container side), and paths relative to the project directory.
 
@@ -589,7 +670,7 @@ HOLE_SETTINGS_FILE=/path/to/generated-settings.json hole start claude .
 - The file **replaces** `~/.hole/settings.json` for that run — the two are not merged. The project's `.hole/settings.json` is merged on top as usual.
 - Only the settings document moves. `~` keeps meaning your real home, so `~/…` paths in project settings still resolve where they always did, and custom agents, [project trust](#project-trust), logs and the running-sandbox registry stay in `~/.hole`.
 - It must be an absolute path to an existing file; anything else stops the start instead of silently falling back to the default settings.
-- `hole settings create|open|get global` act on this file when the variable is set; `create` is the one command for which it need not exist yet.
+- `hole settings create|open|get global` act on this file, and `hole settings resolve` reads it, when the variable is set; `create` is the one command for which it need not exist yet.
 - It must not lie inside the project or inside any included, library or worktree path: the global file is trusted without a prompt, so an agent that could edit it could add a `hooks.setupHost` that runs on your host at the next start. Hole refuses to start in that case (symlinks are followed).
 - Relative paths inside it (hook scripts, for example) resolve against the **project**, like in any settings file — a wrapper shipping scripts beside the file should reference them by absolute path.
 
@@ -606,7 +687,7 @@ HOLE_PROJECT_SETTINGS_FILE=/path/to/project-settings.json hole start claude .
 - Only the main project is affected. Libraries, derived worktrees and worktree-pool checkouts keep reading their own `.hole/settings.json`.
 - It is still subject to [project trust](#project-trust), exactly like the in-repo file: a wrapper that must not prompt passes `--trust-project`, and an override asking for a different set of grants asks again.
 - It must be an absolute path to an existing file; anything else stops the start instead of silently falling back to the in-repo file.
-- `hole settings create|open|get project <path>` act on this file when the variable is set; `create` is the one command for which it need not exist yet.
+- `hole settings create|open|get project <path>` act on this file, and `hole settings resolve` reads it, when the variable is set; `create` is the one command for which it need not exist yet.
 - Relative paths inside it resolve against the **project**, like in any settings file.
 - A wrapper that passes `--trust-project` on every run must not keep the file inside a path mounted into any sandbox: an agent could plant grants there that the next start accepts without asking, and unlike the in-repo file the override is not under the repository's review.
 
@@ -623,6 +704,9 @@ HOLE_PROJECT_SETTINGS_FILE=/path/to/project-settings.json hole start claude .
     files.include — mounts host paths into the sandbox (entries marked "docker" also into the privileged Docker-in-Docker sidecar)
         ~/.ssh -> ~/.ssh
         ~/.m2/settings.xml -> ~/.m2/settings.xml (docker)
+    agents.claude.hostConfig — copies MCP servers from your ~/.claude.json, with their tokens, into the sandbox
+        userMcpServers: all
+        localMcpServers: jira
     network.allow — widens the sandbox's network allow-list
         uploads.example.com
 
@@ -637,13 +721,14 @@ Answering no starts nothing at all — no container, and none of the scripts abo
 |---|---|
 | `hooks.setupHost`, `hooks.cleanupHost` | run a script **on your host**, as you |
 | `files.include`, `libraries` | mount host paths into the sandbox — an include marked `(docker)` also into the privileged sidecar |
+| `agents.claude.hostConfig` | copy [MCP servers from your host](#mcp-servers-from-your-host), with their tokens, into the sandbox |
 | `container.docker` | add the privileged Docker-in-Docker sidecar |
 | `git.worktreePool` | create a worktree directory next to your project and mount it read-write |
 | `network.hostGatewayDomains` | reach services running on your host |
-| `hooks.setup`, `dependencies` | run during the image build, which uses your host's network rather than the gateway |
+| `hooks.setup`, `dependencies`, `container.aptMirrors` | run or download during the image build, which uses your host's network rather than the gateway |
 | `network.allow` | widen the network allow-list — every destination the sandbox may reach is also somewhere it can send the project's contents |
 
-Everything else in a project file is confined to the sandbox and never prompts — `files.exclude` only takes access away, and `environment`, `agents.*.args`, `container.baseImage`, `hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary. `git.worktreeLinks` is not gated either: it mounts checkouts of the repository you already pointed Hole at, and creates nothing. `network.bridgeNetfilterFix` is not gated because its only effect is a firewall rule scoped to the sandbox's own bridge — it opens nothing beyond what a sandbox already has (see [Hosts that filter bridged packets](#hosts-that-filter-bridged-packets-wsl-kubernetes-hosts)).
+Everything else in a project file is confined to the sandbox and never prompts — `files.exclude` only takes access away, and `environment`, `agents.*.args`, `container.baseImage`, `hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary. `container.dockerRootless` is not gated either — in either direction: `true` only takes privilege away from a sidecar that `container.docker` or `--with-docker` already asked for, while a project's `false` overrides a global `true`, so `--with-docker` in that project starts the privileged sidecar without asking. `git.worktreeLinks` is not gated either: it mounts checkouts of the repository you already pointed Hole at, and creates nothing. `network.bridgeNetfilterFix` is not gated because its only effect is a firewall rule scoped to the sandbox's own bridge — it opens nothing beyond what a sandbox already has (see [Hosts that filter bridged packets](#hosts-that-filter-bridged-packets-wsl-kubernetes-hosts)).
 
 A yes is remembered in `~/.hole/trust.json`, keyed by project path and by *what* you accepted: editing an ungated setting later changes nothing, but a project that starts asking for more asks again. Delete the file (or the project's entry) to be asked afresh.
 
@@ -1008,10 +1093,38 @@ Installed during the image build, which uses your host's network, so the Ubuntu 
 - `docker` — enable the [Docker-in-Docker](#docker-in-docker) sidecar
 - `enabledAgents` — which agents get installed into the image (default: all registered agents, including your custom ones). The agent you start must be in this list.
 - `agentUpdateCheck` — compare the image's agent versions with the latest releases on start and offer an [in-place update](#updating-agents) (default `true`)
+- `aptMirrors` — Ubuntu mirrors the image build downloads packages from, see [below](#apt-mirrors)
 
 The container user mirrors your host user — same username and home path — so agent config paths look identical inside and outside the sandbox. The user has passwordless `sudo`; the container is the boundary, not the user.
 
-**Image sharing:** projects whose settings do not change the image content share one image, so a rebuild in one project benefits all of them. A project that adds a dependency, changes the base image, changes `enabledAgents`, or has its own setup hook gets its own image — and the start banner tells you which, and why.
+**Image sharing:** projects whose settings do not change the image content share one image, so a rebuild in one project benefits all of them. A project that adds a dependency, changes the base image, changes `enabledAgents`, changes the apt mirrors, or has its own setup hook gets its own image — and the start banner tells you which, and why.
+
+#### apt mirrors
+
+By default the image build downloads Ubuntu packages from Canonical's servers. `aptMirrors` points it at mirrors of your choice instead, as an ordered list per architecture — highest priority first:
+
+```json
+{
+  "container": {
+    "aptMirrors": {
+      "amd64": ["http://cz.archive.ubuntu.com/ubuntu/", "http://archive.ubuntu.com/ubuntu/"],
+      "arm64": ["http://mirror.example.com/ubuntu-ports/"]
+    }
+  }
+}
+```
+
+- **apt does the fallback itself.** It uses the first mirror, and when that one fails (an error, a refused connection, an unknown host) it moves to the next one for that file. A mirror that accepts the connection but never answers is the slow case: at least a minute per file, several minutes with apt's default retries, and apt does not remember the failure for the next file. Mirrors that share one IP address and differ only in port may not fall over to each other; use different hosts.
+- **The architecture is the one the image is built for**, decided by the build itself — not by your host, which may build through a remote `DOCKER_HOST` or under emulation. List both if a shared project is used on Intel and ARM machines. Ubuntu keeps them in different archives: `ubuntu` for amd64, `ubuntu-ports` for arm64. An architecture without a list keeps Canonical's servers.
+- **Every `apt-get` of the image uses them** — base packages, `dependencies` and setup hooks — except Docker's own repository (`download.docker.com`).
+- **They replace security updates too** (`noble-security`). A mirror that does not carry `noble-security` gives only a `W:` warning: `apt-get update` still succeeds, and the build finishes **without security updates**. Choose mirrors that carry it, or put Canonical's own server last in the list.
+- **Indexes are downloaded without by-hash** for the Ubuntu sources (apt otherwise hangs when the first mirror is unreachable). A mirror caught in the middle of a sync then gives a hash mismatch, and apt moves to the next mirror for that file.
+- **Hole adds no fallback of its own.** If every mirror fails, the build fails. Add `http://archive.ubuntu.com/ubuntu/` (amd64) or `http://ports.ubuntu.com/ubuntu-ports/` (arm64) at the end of the list if you want Canonical as a last resort.
+- **`http://` only, without credentials.** The stock image has no CA certificates before its first `apt-get`, so an `https://` mirror could not be used in the first step. Packages are verified by the archive signature, not by the transport. A `user:password@` part is refused: the URLs end up in the build log and the trust prompt.
+- **Global and project lists merge with the project's mirrors first**, then the global ones; a mirror in both keeps the project's position.
+- **Changing the list rebuilds the image**, and a project whose list differs from the global one gets its own image. A project's list needs your [confirmation](#project-trust), since the build downloads from addresses the repository chose.
+- **apt inside a running sandbox** uses the same mirrors, but the gateway does not allow them automatically — add their hosts to [`network.allow`](#network-access) if the agent runs `apt-get` itself.
+- **Needs a base image with `/etc/apt/sources.list.d/ubuntu.sources`** (Ubuntu 24.04 does); without it the build fails and says so.
 
 ### Docker-in-Docker
 
@@ -1045,6 +1158,10 @@ A `docker:dind-rootless` sidecar starts on the internal sandbox network; the age
 - **Non-Hub registries**: not cached, and governed exactly like any other host — allow their domains, e.g. `"network": { "allow": ["ghcr.io", "*.githubusercontent.com"] }`.
 - **Trust**: a *project's* settings file asking for `container.docker` needs your confirmation, since it adds a privileged container — see [project trust](#project-trust). `--with-docker` and your global settings are your own choice and never prompt.
 - **Security**: the daemon runs **rootless** — as an unprivileged user in a user namespace — so a container the agent starts through it, even a `--privileged` one, cannot read the host's disks or files. It has no internet route of its own either; its traffic is filtered by the same gateway. The sidecar *container* is still privileged, because Docker-in-Docker requires it, so this is defense-in-depth rather than a hard boundary: a kernel or container-runtime escape from inside the sidecar could still reach the host. Keep your host's kernel and container runtime patched, and treat "the agent can run Docker" as a larger surface than the rest of the sandbox. If you do not need a real daemon, prefer leaving DinD off.
+- **Unprivileged sidecar** (opt-in): set `"dockerRootless": true` and whenever the sidecar runs — through `"docker": true` or `--with-docker` — the sidecar container itself stops being privileged. On its own the option starts nothing, so it can live in your global settings while the sidecar stays off until you pass `--with-docker`. With it on, the sidecar runs as your UID/GID with every capability dropped except `SETUID`/`SETGID`, gets only `/dev/net/tun`, and starts the daemon under rootlesskit with slirp4netns. The price: the container engine's Linux kernel (the VM on macOS) must allow unprivileged user namespaces and `/dev/net/tun`, the sidecar runs with seccomp and AppArmor unconfined and images are stored with the slower, disk-hungry `vfs` driver. `container.memoryLimit`/`memorySwapLimit` keep limiting the agent as before, but `docker run --memory`/`--cpus` inside this sidecar is not enforced. Every prerequisite is checked at start; a missing one stops the sandbox with a named error — there is no fallback to the privileged sidecar. Hooks that need the nested daemon's network namespace run `hole-dockerd-netns` inside the sidecar (`HOLE_DOCKER_ROOTLESS=1` and `HOLE_DOCKER_CONTAINER` are set for hooks and the agent). Details: [unprivileged Docker sidecar](documentation/developer/rootless.md).
+  ```json
+  { "container": { "docker": true, "dockerRootless": true } }
+  ```
 
 ### Environment variables
 

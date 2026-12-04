@@ -1,7 +1,7 @@
 ---
 title: Expose npm-installed agent CLIs by bare name through a baked wrapper declared in command-bare.json
 date: 2026-11-12
-updated: 2026-11-12 09:20
+updated: 2026-12-03 18:00
 status: accepted
 kind: feature
 issues: [67]
@@ -9,7 +9,7 @@ prs: []
 areas: [internal/agents, internal/sandbox, assets/agents]
 supersedes: []
 superseded-by: []
-relates: []
+relates: [2026-12-03-claude-host-config-propagation]
 ---
 
 # Expose npm-installed agent CLIs by bare name through a baked wrapper declared in command-bare.json
@@ -134,6 +134,10 @@ from its directory: an object form `{"name": …, "command": […]}` would lift 
   able to traverse the root-owned agent directories, so the wrapper glob would stay unexpanded and
   the build would be green without wrappers. The `install-user.sh` loop looks exposed the same way;
   this predates the change and was left alone.
+
+## Related work
+
+- [2026-12-03-claude-host-config-propagation](2026-12-03-claude-host-config-propagation.md) — the missing Claude wrapper is why host MCP servers are merged into `~/.claude.json` instead of passed with `--mcp-config`.
 
 ## Timeline
 

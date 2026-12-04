@@ -33,6 +33,9 @@ filename date that disagrees with `date:`.
 
 | Date | Record | Kind | Status | Refs |
 |------|--------|------|--------|------|
+| 2026-12-03 | [Let apt fall over between user-listed Ubuntu mirrors through mirror+file, with the project's mirrors first](2026-12-03-apt-mirrors.md) | feature | accepted | — |
+| 2026-12-03 | [Copy selected host MCP servers into the sandbox's ~/.claude.json merged at start by claude's own on-start.sh from a host-built patch, gated per feature](2026-12-03-claude-host-config-propagation.md) | feature | accepted | #74 |
+| 2026-12-02 | [Print the merged settings for an agent and profile with `hole settings resolve`, checked by the code `hole start` uses](2026-12-02-settings-resolve.md) | feature | accepted | — |
 | 2026-11-12 | [Expose npm-installed agent CLIs by bare name through a baked wrapper declared in command-bare.json](2026-11-12-command-bare-wrappers.md) | feature | accepted | #67 |
 
 <!-- ADR-INDEX:END -->
