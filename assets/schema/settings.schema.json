@@ -182,7 +182,7 @@
             "dockerRootless": {
               "type": "boolean",
               "default": false,
-              "description": "Run the Docker sidecar as a non-root, unprivileged container using rootlesskit and slirp4netns. Requires container.docker or --with-docker."
+              "description": "Run the Docker sidecar as a non-root, unprivileged container using rootlesskit and slirp4netns. Takes effect only when the sidecar is enabled by container.docker or --with-docker; otherwise ignored."
             },
             "baseImage": {
               "type": "string",

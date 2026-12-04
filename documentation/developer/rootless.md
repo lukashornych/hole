@@ -12,7 +12,9 @@ Opt in per project, globally, or in a profile:
 ```
 
 `container.dockerRootless` defaults to false. `--with-docker` may replace
-`container.docker: true`; the rootless option alone does not enable a sidecar.
+`container.docker: true`. The option only selects the sidecar's mode: on its own
+it enables no sidecar and is silently ignored, so it can be set globally and take
+effect whenever `--with-docker` is passed.
 The boolean `container.docker` remains compatible with existing settings.
 
 This checkout's default already runs a rootless daemon, but its outer sidecar

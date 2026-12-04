@@ -20,12 +20,11 @@ import (
 	"github.com/lukashornych/hole/v2/internal/logging"
 )
 
+// validateRootlessSettings checks the host identity the unprivileged sidecar runs as. dockerRootless
+// only selects the sidecar's mode, so without container.docker or --with-docker it is ignored.
 func validateRootlessSettings(settings *config.Settings, enabled bool, host hostenv.Host) error {
-	if !settings.Container.DockerRootless {
+	if !settings.Container.DockerRootless || !enabled {
 		return nil
-	}
-	if !enabled {
-		return fmt.Errorf("container.dockerRootless requires container.docker=true or --with-docker")
 	}
 	for name, value := range map[string]string{"UID": host.BuildUID(), "GID": host.BuildGID()} {
 		id, err := strconv.ParseUint(value, 10, 32)
@@ -34,6 +33,14 @@ func validateRootlessSettings(settings *config.Settings, enabled bool, host host
 		}
 	}
 	return nil
+}
+
+// rootlessHookEnv is what host-side hooks learn about the unprivileged sidecar; nothing without one.
+func rootlessHookEnv(settings *config.Settings, dockerEnabled bool, instanceName string) []string {
+	if !settings.Container.DockerRootless || !dockerEnabled {
+		return nil
+	}
+	return []string{"HOLE_DOCKER_ROOTLESS=1", "HOLE_DOCKER_CONTAINER=" + instanceName + "-docker-1"}
 }
 
 // configureRootless changes only the opt-in sidecar. The outer bridge still belongs

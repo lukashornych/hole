@@ -148,14 +148,58 @@ func TestRootlessMemoryLimitsStayOnAgent(t *testing.T) {
 	}
 }
 
+// The global-preference case: dockerRootless from settings, the sidecar only from --with-docker.
+func TestRootlessAppliesWithDockerFlag(t *testing.T) {
+	project, _ := fixture(t)
+	settings := &config.Settings{}
+	settings.Container.DockerRootless = true
+	in := testInput(t, project, t.TempDir(), settings, Options{WithDocker: true})
+	if err := validateRootlessSettings(settings, in.dockerEnabled, in.host); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := rootlessCompose(t, in)
+	sidecar := f.Services["docker"]
+	if sidecar == nil || sidecar.Privileged || !reflect.DeepEqual(sidecar.CapDrop, []string{"ALL"}) {
+		t.Fatalf("--with-docker did not start the unprivileged sidecar: %+v", sidecar)
+	}
+	if f.Services["docker-route"] == nil {
+		t.Fatal("--with-docker did not add the route helper")
+	}
+}
+
+// dockerRootless is a mode preference: without container.docker or --with-docker it changes nothing.
+func TestRootlessWithoutSidecarIsNoOp(t *testing.T) {
+	project, _ := fixture(t)
+	settings := &config.Settings{}
+	in := testInput(t, project, t.TempDir(), settings, Options{})
+	_, before := rootlessCompose(t, in)
+	settings.Container.DockerRootless = true
+	_, after := rootlessCompose(t, in)
+	if string(before) != string(after) {
+		t.Fatal("rootless preference changed compose output without a sidecar")
+	}
+	if env := rootlessHookEnv(settings, false, "inst"); len(env) != 0 {
+		t.Fatalf("hooks told about a sidecar that does not exist: %v", env)
+	}
+	want := []string{"HOLE_DOCKER_ROOTLESS=1", "HOLE_DOCKER_CONTAINER=inst-docker-1"}
+	if env := rootlessHookEnv(settings, true, "inst"); !reflect.DeepEqual(env, want) {
+		t.Fatalf("rootless hook env = %v, want %v", env, want)
+	}
+	settings.Container.DockerRootless = false
+	if env := rootlessHookEnv(settings, true, "inst"); len(env) != 0 {
+		t.Fatalf("privileged sidecar got rootless hook env: %v", env)
+	}
+}
+
 func TestRootlessSettingsPrerequisites(t *testing.T) {
 	settings := &config.Settings{}
 	settings.Container.DockerRootless = true
 	host := testHost()
-	if err := validateRootlessSettings(settings, false, host); err == nil || !strings.Contains(err.Error(), "container.docker") {
-		t.Fatal(err)
-	}
+	// A mode preference without a sidecar is a no-op, even for a host that could not run it.
 	host.UID = "0"
+	if err := validateRootlessSettings(settings, false, host); err != nil {
+		t.Fatal("rootless without a sidecar must be ignored:", err)
+	}
 	if err := validateRootlessSettings(settings, true, host); err == nil || !strings.Contains(err.Error(), "non-root") {
 		t.Fatal(err)
 	}

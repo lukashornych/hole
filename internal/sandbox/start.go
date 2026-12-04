@@ -232,10 +232,8 @@ func Start(opts Options) (exitCode int, err error) {
 			logging.Warn("could not update the instance registry: %v", err)
 		}
 	}
-	hookEnv := hookEnvironment(host, instance)
-	if settings.Container.DockerRootless {
-		hookEnv = append(hookEnv, "HOLE_DOCKER_ROOTLESS=1", "HOLE_DOCKER_CONTAINER="+instanceName+"-docker-1")
-	}
+	dockerEnabled := settings.Container.Docker || opts.WithDocker
+	hookEnv := append(hookEnvironment(host, instance), rootlessHookEnv(settings, dockerEnabled, instanceName)...)
 	hookLogDir := hooks.RunLogDir(opts.LogFile)
 
 	policy, base, err := buildPolicy(settings, enabledAgents, opts.Unrestricted)
@@ -257,7 +255,6 @@ func Start(opts Options) (exitCode int, err error) {
 		return 1, err
 	}
 
-	dockerEnabled := settings.Container.Docker || opts.WithDocker
 	if err := validateRootlessSettings(settings, dockerEnabled, host); err != nil {
 		return 1, err
 	}
