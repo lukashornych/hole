@@ -518,11 +518,11 @@ func Start(opts Options) (exitCode int, err error) {
 	}
 
 	if dockerEnabled {
-		logging.Info("Starting Docker-in-Docker sidecar...")
-		dockerService := "docker"
+		dockerService, sidecarMode := "docker", "privileged"
 		if settings.Container.DockerRootless {
-			dockerService = "docker-route"
+			dockerService, sidecarMode = "docker-route", "unprivileged"
 		}
+		logging.Info("Starting Docker-in-Docker sidecar (%s)...", sidecarMode)
 		if _, err := output.up(containerEngine, instanceName, composeFile, runTmpDir, opts.Rebuild, dockerService); err != nil {
 			// Both services wait on the gateway's healthcheck, so a failure here is more often
 			// the gateway's than the service's own — report it first, and report both.

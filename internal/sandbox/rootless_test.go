@@ -158,3 +158,20 @@ func TestRootlessMaterializesAllImageSources(t *testing.T) {
 		}
 	}
 }
+
+// A failed prerequisite must reach the final error, not only the warnings above it.
+func TestRootlessFailureReason(t *testing.T) {
+	for _, test := range []struct{ name, logs, want string }{
+		{"cgroup prerequisite", "configuration OK\nhole rootless: resource limits require cgroup-v2 user delegation (a writable delegated cgroup, not a host cgroup mount)\n",
+			"resource limits require cgroup-v2 user delegation (a writable delegated cgroup, not a host cgroup mount)"},
+		{"last reason wins", "hole rootless: first\nnoise\nhole rootless: second\r\n", "second"},
+		{"no launcher reason", "dockerd: something else\n", ""},
+		{"empty log", "", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := rootlessFailureReason(test.logs); got != test.want {
+				t.Fatalf("rootlessFailureReason() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}

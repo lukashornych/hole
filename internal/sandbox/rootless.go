@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lukashornych/hole/v2/assets"
@@ -152,6 +153,11 @@ func waitRootlessReady(e *engine.Engine, instance string, interrupted func() boo
 			return errInterrupted
 		}
 		if !e.ContainerRunning(container) {
+			if logs, err := e.ContainerLogs(container); err == nil {
+				if reason := rootlessFailureReason(logs); reason != "" {
+					return fmt.Errorf("rootless Docker sidecar failed a prerequisite: %s", reason)
+				}
+			}
 			return fmt.Errorf("rootless Docker sidecar exited; see prerequisite error in its startup logs")
 		}
 		switch e.ContainerHealth(container) {
@@ -168,4 +174,15 @@ func waitRootlessReady(e *engine.Engine, instance string, interrupted func() boo
 		time.Sleep(300 * time.Millisecond)
 	}
 	return fmt.Errorf("rootless Docker sidecar did not become ready within 120s: %s", e.ContainerHealthProbeOutput(container))
+}
+
+// rootlessFailureReason returns the last reason launch.sh printed through its fail helper.
+func rootlessFailureReason(logs string) string {
+	reason := ""
+	for _, line := range strings.Split(logs, "\n") {
+		if rest, found := strings.CutPrefix(strings.TrimSpace(line), "hole rootless: "); found {
+			reason = rest
+		}
+	}
+	return reason
 }
