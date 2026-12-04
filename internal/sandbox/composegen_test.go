@@ -139,6 +139,8 @@ func TestGenerateComposeGolden(t *testing.T) {
 				settings.Container.MemorySwapLimit = "8g"
 				settings.Container.BaseImage = "ubuntu:24.04"
 				settings.Container.Docker = true
+				settings.Container.AptMirrors.AMD64 = []string{"http://cz.archive.ubuntu.com/ubuntu/", "http://archive.ubuntu.com/ubuntu/"}
+				settings.Container.AptMirrors.ARM64 = []string{"http://mirror.example.com/ubuntu-ports/"}
 				return settings
 			}(),
 			maskVolume: "hole-sandbox-masks-hole-sandbox-demo-abcd1234-xyz123",

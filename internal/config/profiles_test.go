@@ -348,3 +348,92 @@ func mustJSON(t *testing.T, document Document) string {
 	}
 	return string(data)
 }
+
+func TestAptMirrorsPutHigherPrecedenceSourcesFirst(t *testing.T) {
+	cases := []struct {
+		name      string
+		global    string
+		project   string
+		profile   string
+		wantAMD64 []string
+		wantARM64 []string
+	}{
+		{
+			name:      "global only",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://g1/","http://g2/"]}}}`,
+			project:   `{}`,
+			wantAMD64: []string{"http://g1/", "http://g2/"},
+		},
+		{
+			name:      "project only",
+			global:    `{}`,
+			project:   `{"container":{"aptMirrors":{"arm64":["http://p1/"]}}}`,
+			wantARM64: []string{"http://p1/"},
+		},
+		{
+			name:      "project before global",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://g1/"]}}}`,
+			project:   `{"container":{"aptMirrors":{"amd64":["http://p1/","http://p2/"]}}}`,
+			wantAMD64: []string{"http://p1/", "http://p2/", "http://g1/"},
+		},
+		{
+			name:      "a mirror in both files keeps its project position",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://shared/","http://g1/"]}}}`,
+			project:   `{"container":{"aptMirrors":{"amd64":["http://p1/","http://shared/"]}}}`,
+			wantAMD64: []string{"http://p1/", "http://shared/", "http://g1/"},
+		},
+		{
+			name:      "duplicates within one source collapse",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://g1/","http://g2/","http://g1/"]}}}`,
+			project:   `{}`,
+			wantAMD64: []string{"http://g1/", "http://g2/"},
+		},
+		{
+			name:      "architectures merge independently",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://ga/"],"arm64":["http://gr/"]}}}`,
+			project:   `{"container":{"aptMirrors":{"arm64":["http://pr/"]}}}`,
+			wantAMD64: []string{"http://ga/"},
+			wantARM64: []string{"http://pr/", "http://gr/"},
+		},
+		{
+			name:      "profile in both files orders the four sources by precedence",
+			global:    `{"container":{"aptMirrors":{"amd64":["http://gb/"]}},"profiles":{"p":{"container":{"aptMirrors":{"amd64":["http://go/"]}}}}}`,
+			project:   `{"container":{"aptMirrors":{"amd64":["http://pb/"]}},"profiles":{"p":{"container":{"aptMirrors":{"amd64":["http://po/"]}}}}}`,
+			profile:   "p",
+			wantAMD64: []string{"http://po/", "http://pb/", "http://go/", "http://gb/"},
+		},
+		{
+			name:      "the leaf of an extends chain comes first",
+			global:    `{"profiles":{"base":{"container":{"aptMirrors":{"amd64":["http://parent/"]}}},"leaf":{"extends":"base","container":{"aptMirrors":{"amd64":["http://leaf/"]}}}}}`,
+			project:   `{}`,
+			profile:   "leaf",
+			wantAMD64: []string{"http://leaf/", "http://parent/"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := merged(t, tc.global, tc.project, tc.profile)
+			if got := settings.Container.AptMirrors.AMD64; !reflect.DeepEqual(got, tc.wantAMD64) {
+				t.Errorf("amd64 = %v, want %v", got, tc.wantAMD64)
+			}
+			if got := settings.Container.AptMirrors.ARM64; !reflect.DeepEqual(got, tc.wantARM64) {
+				t.Errorf("arm64 = %v, want %v", got, tc.wantARM64)
+			}
+		})
+	}
+}
+
+// TestAptMirrorsMergedDocumentShape guards the merged document `hole settings resolve` prints:
+// an empty list stays an array, and an architecture no source names is not invented.
+func TestAptMirrorsMergedDocumentShape(t *testing.T) {
+	document := MergeWithProfile(
+		doc(t, `{"container":{"aptMirrors":{"amd64":[]}}}`),
+		doc(t, `{"container":{"aptMirrors":{}}}`), nil)
+	got, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"container":{"aptMirrors":{"amd64":[]}}}`; string(got) != want {
+		t.Errorf("merged = %s, want %s", got, want)
+	}
+}

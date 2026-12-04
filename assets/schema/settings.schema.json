@@ -41,6 +41,14 @@
   },
   "unevaluatedProperties": false,
   "$defs": {
+    "aptMirrorList": {
+      "type": "array",
+      "description": "Mirror URLs (http:// only, no credentials), highest priority first",
+      "items": {
+        "type": "string",
+        "pattern": "^http://[^\\s/@]+(/[^\\s]*)?$"
+      }
+    },
     "agentSettings": {
       "type": "object",
       "properties": {
@@ -187,6 +195,15 @@
             "agentUpdateCheck": {
               "type": "boolean",
               "description": "On start, compare the agent CLI versions in the sandbox image with their latest releases and offer an in-place update (default true)"
+            },
+            "aptMirrors": {
+              "type": "object",
+              "description": "Ubuntu apt mirrors per architecture, highest priority first; apt falls over to the next one on failure",
+              "additionalProperties": false,
+              "properties": {
+                "amd64": { "$ref": "#/$defs/aptMirrorList" },
+                "arm64": { "$ref": "#/$defs/aptMirrorList" }
+              }
             }
           }
         },

@@ -906,6 +906,8 @@ func canonicalConfig(settings *config.Settings, _ *agents.Registry, enabledAgent
 		EnabledAgents:   agents.EnabledNames(enabledAgents),
 		Dependencies:    settings.Dependencies,
 		SetupScriptShas: setupShas,
+		AptMirrorsAMD64: settings.Container.AptMirrors.AMD64,
+		AptMirrorsARM64: settings.Container.AptMirrors.ARM64,
 	}, nil
 }
 
@@ -1027,7 +1029,7 @@ func materializeBuildContext(runTmpDir string, enabledAgents []*agents.Agent, se
 	}
 
 	agentAssets := assets.Agents()
-	for _, name := range []string{"Dockerfile", "entrypoint.sh"} {
+	for _, name := range []string{"Dockerfile", "entrypoint.sh", "apt-mirrors.sh"} {
 		data, err := fs.ReadFile(agentAssets, name)
 		if err != nil {
 			return "", fmt.Errorf("read embedded %s: %w", name, err)

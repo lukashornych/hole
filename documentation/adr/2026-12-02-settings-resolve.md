@@ -9,7 +9,7 @@ prs: []
 areas: [internal/cli, internal/sandbox, internal/config]
 supersedes: []
 superseded-by: []
-relates: [2026-12-03-claude-host-config-propagation]
+relates: [2026-12-03-apt-mirrors, 2026-12-03-claude-host-config-propagation]
 ---
 
 # Print the merged settings for an agent and profile with `hole settings resolve`, checked by the code `hole start` uses

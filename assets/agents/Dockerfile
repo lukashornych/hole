@@ -16,6 +16,13 @@ ARG AGENT_HOME=/home/agent
 # removes default ubuntu user whose id we need for the agent user
 RUN touch /var/mail/ubuntu && chown ubuntu /var/mail/ubuntu && userdel -r ubuntu
 
+# Ubuntu apt mirrors from container.aptMirrors. Before CACHEBUST, so `-r` does not redo it; the
+# mirror lists are build args, so changing them rebuilds everything from here on anyway.
+ARG APT_MIRRORS_AMD64=""
+ARG APT_MIRRORS_ARM64=""
+COPY apt-mirrors.sh /tmp/apt-mirrors.sh
+RUN bash /tmp/apt-mirrors.sh && rm /tmp/apt-mirrors.sh
+
 # The rest of the steps CANNOT be cached, we need to rerun the setup script everytime (there may be changes), and download
 # the latest package versions everytime.
 ARG CACHEBUST=1

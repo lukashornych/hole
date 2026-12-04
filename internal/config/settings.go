@@ -98,6 +98,16 @@ type ContainerSettings struct {
 	// AgentUpdateCheck compares the image's agent versions with the latest releases on start
 	// and offers an in-place update. Nil means the default, on.
 	AgentUpdateCheck *bool `json:"agentUpdateCheck"`
+	// AptMirrors are the Ubuntu mirrors the image build points apt at.
+	AptMirrors AptMirrors `json:"aptMirrors"`
+}
+
+// AptMirrors lists Ubuntu mirrors per Debian architecture, highest priority first. The build
+// picks the list by the architecture the image is actually built for, which only the daemon
+// knows, so both lists travel to the build unchanged.
+type AptMirrors struct {
+	AMD64 []string `json:"amd64"`
+	ARM64 []string `json:"arm64"`
 }
 
 // HookSettings holds the lifecycle hook scripts. Every entry may be a literal path or a

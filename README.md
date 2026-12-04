@@ -725,7 +725,7 @@ Answering no starts nothing at all — no container, and none of the scripts abo
 | `container.docker` | add the privileged Docker-in-Docker sidecar |
 | `git.worktreePool` | create a worktree directory next to your project and mount it read-write |
 | `network.hostGatewayDomains` | reach services running on your host |
-| `hooks.setup`, `dependencies` | run during the image build, which uses your host's network rather than the gateway |
+| `hooks.setup`, `dependencies`, `container.aptMirrors` | run or download during the image build, which uses your host's network rather than the gateway |
 | `network.allow` | widen the network allow-list — every destination the sandbox may reach is also somewhere it can send the project's contents |
 
 Everything else in a project file is confined to the sandbox and never prompts — `files.exclude` only takes access away, and `environment`, `agents.*.args`, `container.baseImage`, `hooks.prestart` and `network.subnetPool` act inside the container, which is the boundary. `git.worktreeLinks` is not gated either: it mounts checkouts of the repository you already pointed Hole at, and creates nothing. `network.bridgeNetfilterFix` is not gated because its only effect is a firewall rule scoped to the sandbox's own bridge — it opens nothing beyond what a sandbox already has (see [Hosts that filter bridged packets](#hosts-that-filter-bridged-packets-wsl-kubernetes-hosts)).
@@ -1093,10 +1093,38 @@ Installed during the image build, which uses your host's network, so the Ubuntu 
 - `docker` — enable the [Docker-in-Docker](#docker-in-docker) sidecar
 - `enabledAgents` — which agents get installed into the image (default: all registered agents, including your custom ones). The agent you start must be in this list.
 - `agentUpdateCheck` — compare the image's agent versions with the latest releases on start and offer an [in-place update](#updating-agents) (default `true`)
+- `aptMirrors` — Ubuntu mirrors the image build downloads packages from, see [below](#apt-mirrors)
 
 The container user mirrors your host user — same username and home path — so agent config paths look identical inside and outside the sandbox. The user has passwordless `sudo`; the container is the boundary, not the user.
 
-**Image sharing:** projects whose settings do not change the image content share one image, so a rebuild in one project benefits all of them. A project that adds a dependency, changes the base image, changes `enabledAgents`, or has its own setup hook gets its own image — and the start banner tells you which, and why.
+**Image sharing:** projects whose settings do not change the image content share one image, so a rebuild in one project benefits all of them. A project that adds a dependency, changes the base image, changes `enabledAgents`, changes the apt mirrors, or has its own setup hook gets its own image — and the start banner tells you which, and why.
+
+#### apt mirrors
+
+By default the image build downloads Ubuntu packages from Canonical's servers. `aptMirrors` points it at mirrors of your choice instead, as an ordered list per architecture — highest priority first:
+
+```json
+{
+  "container": {
+    "aptMirrors": {
+      "amd64": ["http://cz.archive.ubuntu.com/ubuntu/", "http://archive.ubuntu.com/ubuntu/"],
+      "arm64": ["http://mirror.example.com/ubuntu-ports/"]
+    }
+  }
+}
+```
+
+- **apt does the fallback itself.** It uses the first mirror, and when that one fails (an error, a refused connection, an unknown host) it moves to the next one for that file. A mirror that accepts the connection but never answers is the slow case: at least a minute per file, several minutes with apt's default retries, and apt does not remember the failure for the next file. Mirrors that share one IP address and differ only in port may not fall over to each other; use different hosts.
+- **The architecture is the one the image is built for**, decided by the build itself — not by your host, which may build through a remote `DOCKER_HOST` or under emulation. List both if a shared project is used on Intel and ARM machines. Ubuntu keeps them in different archives: `ubuntu` for amd64, `ubuntu-ports` for arm64. An architecture without a list keeps Canonical's servers.
+- **Every `apt-get` of the image uses them** — base packages, `dependencies` and setup hooks — except Docker's own repository (`download.docker.com`).
+- **They replace security updates too** (`noble-security`). A mirror that does not carry `noble-security` gives only a `W:` warning: `apt-get update` still succeeds, and the build finishes **without security updates**. Choose mirrors that carry it, or put Canonical's own server last in the list.
+- **Indexes are downloaded without by-hash** for the Ubuntu sources (apt otherwise hangs when the first mirror is unreachable). A mirror caught in the middle of a sync then gives a hash mismatch, and apt moves to the next mirror for that file.
+- **Hole adds no fallback of its own.** If every mirror fails, the build fails. Add `http://archive.ubuntu.com/ubuntu/` (amd64) or `http://ports.ubuntu.com/ubuntu-ports/` (arm64) at the end of the list if you want Canonical as a last resort.
+- **`http://` only, without credentials.** The stock image has no CA certificates before its first `apt-get`, so an `https://` mirror could not be used in the first step. Packages are verified by the archive signature, not by the transport. A `user:password@` part is refused: the URLs end up in the build log and the trust prompt.
+- **Global and project lists merge with the project's mirrors first**, then the global ones; a mirror in both keeps the project's position.
+- **Changing the list rebuilds the image**, and a project whose list differs from the global one gets its own image. A project's list needs your [confirmation](#project-trust), since the build downloads from addresses the repository chose.
+- **apt inside a running sandbox** uses the same mirrors, but the gateway does not allow them automatically — add their hosts to [`network.allow`](#network-access) if the agent runs `apt-get` itself.
+- **Needs a base image with `/etc/apt/sources.list.d/ubuntu.sources`** (Ubuntu 24.04 does); without it the build fails and says so.
 
 ### Docker-in-Docker
 
