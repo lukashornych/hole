@@ -809,6 +809,7 @@ upgrade able to replace it. Superseded gateway tags are collected by the same im
 | `container.memoryLimit`, `memorySwapLimit` | no — compose limits |
 | `container.agentUpdateCheck` | no — runtime only: decides whether the start compares agent versions; an accepted update changes the image *content* but never its tag (below) |
 | `container.docker`, `--with-docker` | no — sidecar only; the Docker CLI and its compose/buildx plugins are always baked in |
+| `container.dockerRootless` | no — sidecar only; its own `hole-sandbox/rootless` image is tagged by a hash of `assets/rootless/`, the DinD digest and the UID/GID |
 | `hooks.prestart` | no — runtime read-only mount |
 | `hooks.setupHost`, `cleanupHost` | no — host-side |
 

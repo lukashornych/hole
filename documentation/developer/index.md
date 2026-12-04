@@ -20,6 +20,8 @@ from 1.x, [MIGRATION.md](../../MIGRATION.md).
 3. [Agents](agents.md) — the plugin contract, builtin and user agents, the unified image build
 4. [Configuration](configuration.md) — settings loading and validation, merge semantics, profiles,
    image identity and scope, compose generation
+   - [Unprivileged Docker sidecar](rootless.md) — the opt-in `container.dockerRootless` mode:
+     privileges, prerequisites, networking and the nested daemon namespace
 5. [Guidelines](guidelines.md) — toolchain, Go conventions, non-negotiable rules, git workflow
 6. [Recipes](recipes.md) — add an agent or a setting, debug a sandbox, pre-PR checklist
 7. [Build & release](build-and-release.md) — versioning, GoReleaser, installation (`install.sh` and
