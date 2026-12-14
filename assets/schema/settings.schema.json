@@ -289,8 +289,7 @@
             "oneOf": [
               {
                 "type": "string",
-                "minLength": 1,
-                "pattern": "^(/|~|\\$)"
+                "minLength": 1
               },
               {
                 "type": "object",
@@ -301,8 +300,7 @@
                 "properties": {
                   "path": {
                     "type": "string",
-                    "minLength": 1,
-                    "pattern": "^(/|~|\\$)"
+                    "minLength": 1
                   },
                   "readwrite": {
                     "type": "boolean"

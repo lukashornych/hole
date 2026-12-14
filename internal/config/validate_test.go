@@ -30,6 +30,8 @@ func TestValidateAcceptsKnownSettings(t *testing.T) {
 		`{"container":{"enabledAgents":["my-agent"]}}`,
 		`{"hooks":{"setup":[{"script":".hole/setup.sh"},{"script":".hole/setup.d/*.sh"}],"prestart":[{"script":"a.sh"}],"setupHost":[{"script":"b.sh"}],"cleanupHost":[{"script":"c.sh"}]}}`,
 		`{"libraries":{"/host/lib":"/container/lib","~/other":{"path":"~/other","readwrite":true}}}`,
+		// A relative container path resolves against the project directory, like files.include.
+		`{"libraries":{"../library-a":"../library-a","../library-b":{"path":"libs/b","readwrite":true}}}`,
 		`{"environment":{"KEY":"value"}}`,
 		`{"agents":{"claude":{"args":["--model","opus"]}}}`,
 		`{"git":{"worktreeLinks":"rw","worktreePool":true}}`,
@@ -71,7 +73,6 @@ func TestValidateRejectsUnknownAndMalformedSettings(t *testing.T) {
 		"removed domainWhitelist":     `{"network":{"domainWhitelist":["example.com"]}}`,
 		"scalar hooks.setup":          `{"hooks":{"setup":{"script":"a.sh"}}}`,
 		"malformed agent name":        `{"container":{"enabledAgents":["Not An Agent"]}}`,
-		"library relative path":       `{"libraries":{"lib":"relative/path"}}`,
 		"host gateway bad port":       `{"network":{"hostGatewayDomains":["mydb.local:notaport"]}}`,
 		"host gateway no port":        `{"network":{"hostGatewayDomains":["mydb.local"]}}`,
 		"malformed subnet pool":       `{"network":{"subnetPool":"not-a-cidr"}}`,

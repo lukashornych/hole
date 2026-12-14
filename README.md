@@ -837,6 +837,18 @@ hole start claude . --library ~/projects/other-lib:/libs/other:rw
 
 Without `MOUNT`, `--library` mounts the directory at its own host path — the same place the project and the [git-derived checkouts](#git-worktrees) land — so symlinks, `go.mod` replaces and other references that record an absolute path keep resolving. `settings.json` has no such default: `libraries` values are always explicit container paths.
 
+Both sides accept paths relative to the project directory. Because the project is mounted at its own host path, a sibling checkout written the same way on both sides lands at its own host path too, and the settings file stays portable between machines:
+
+```json
+{
+  "libraries": {
+    "../library-a": "../library-a"
+  }
+}
+```
+
+A relative container path inside the project (`"~/projects/shared-lib": "libs/shared-lib"`) mounts the library into the project tree, read-only unlike the same entry in `files.include`. In the global settings, relative paths resolve against whichever project is opened.
+
 Your global `files.exclude` applies to every library mount. If a library has its own `.hole/settings.json`, only its `files.exclude` entries are honored on top of that, scoped to that library's mount; the project's exclusions never reach a library.
 
 With [Docker-in-Docker](#docker-in-docker) on, libraries are also mounted into the sidecar at the same paths, so a container the agent starts can bind-mount one:

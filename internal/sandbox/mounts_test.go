@@ -281,6 +281,40 @@ func TestLibraryExclusionsSurviveOnItsOwnMount(t *testing.T) {
 	}
 }
 
+// A relative key and a relative value both resolve against the project directory, which the
+// sandbox mounts at its host path: "../library-a" on both sides mounts the sibling at its own
+// host path, and a relative target inside the project lands under the project mount.
+func TestRelativeLibraryPathsResolveAgainstTheProject(t *testing.T) {
+	host := hostenv.Host{Username: "dev", Home: t.TempDir()}
+	projectDir := filepath.Join(host.Home, "projects", "app")
+	siblingDir := filepath.Join(host.Home, "projects", "library-a")
+	sharedDir := filepath.Join(host.Home, "shared")
+	for _, dir := range []string{projectDir, siblingDir, sharedDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	libraries, err := mergeLibraries(host, projectDir, map[string]config.Library{
+		"../library-a": {Path: "../library-a"},
+		"~/shared":     {Path: "libs/shared", ReadWrite: true},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := newMountBuilder(host)
+	if err := builder.addLibraries(libraries, projectDir); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		siblingDir + ":" + siblingDir + ":ro",
+		sharedDir + ":" + filepath.Join(projectDir, "libs", "shared"),
+	}
+	if !reflect.DeepEqual(builder.mounts, want) {
+		t.Errorf("mounts = %v, want %v", builder.mounts, want)
+	}
+}
+
 // The pool is a derived source like any other, so an explicit entry for the same path wins.
 func TestExplicitLibraryBeatsThePool(t *testing.T) {
 	poolDir := "/home/dev/myapp-worktrees"
