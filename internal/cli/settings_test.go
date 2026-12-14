@@ -619,6 +619,7 @@ func TestSettingsResolveErrors(t *testing.T) {
 		"invalid file":     {args: []string{"codex", brokenDir}, wantLog: "project settings (.hole/settings.json)"},
 		"--append":         {args: []string{"codex", projectDir, "--append"}, wantLog: "--overwrite and --append can only be used with settings create"},
 		"--library":        {args: []string{"codex", projectDir, "--library", "/x"}, wantLog: "--library"},
+		"--env":            {args: []string{"codex", projectDir, "--env", "A=1"}, wantLog: "--env"},
 		"--with-docker":    {args: []string{"codex", projectDir, "--with-docker"}, wantLog: "--with-docker"},
 		"--trust-project":  {args: []string{"codex", projectDir, "--trust-project"}, wantLog: "--trust-project"},
 		"-d":               {args: []string{"codex", projectDir, "-d"}, wantLog: "--debug"},

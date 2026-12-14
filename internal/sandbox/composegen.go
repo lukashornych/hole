@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/lukashornych/hole/v2/internal/agents"
@@ -165,7 +166,11 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 
 	labels := resourceLabels(in.instanceName, in.projectName)
 
-	agentEnv := userEnvironment(in.settings.Environment, in.host)
+	commandLineEnv, err := ParseEnvironment(in.opts.Environment)
+	if err != nil {
+		return "", maskPlan{}, err
+	}
+	agentEnv := containerEnvironment(in.settings.Environment, commandLineEnv, in.host)
 	agentEnv = append(agentEnv,
 		"HOLE_GATEWAY_IP="+in.gatewayIP,
 		"HOLE_SANDBOX_NETWORK="+in.sandboxNetwork.name,
@@ -288,7 +293,7 @@ func generateCompose(in composeInput) (string, maskPlan, error) {
 
 	if in.dockerEnabled {
 		dindEnv := []string{"DOCKER_TLS_CERTDIR=", "HOLE_GATEWAY_IP=" + in.gatewayIP}
-		dindEnv = append(dindEnv, userEnvironment(in.settings.Environment, in.host)...)
+		dindEnv = append(dindEnv, containerEnvironment(in.settings.Environment, commandLineEnv, in.host)...)
 
 		dindVolumes := []string{projectMount, in.dindVolume + ":" + dindDataRoot}
 		// Libraries are mirrored so a container the agent starts through the sidecar can
@@ -422,13 +427,71 @@ func expandContainerValue(value string, host hostenv.Host) string {
 	return hostenv.ExpandEnvVars(replaced)
 }
 
-// userEnvironment renders the `environment` setting, resolving `$VAR` references against the
-// host — 1.x got this from Compose's own interpolation of the generated file, which the `$`
-// escaping deliberately removed, so the expansion has to happen here instead.
-func userEnvironment(environment map[string]string, host hostenv.Host) []string {
-	out := make([]string, 0, len(environment))
-	for _, key := range config.SortedKeys(environment) {
-		out = append(out, key+"="+expandContainerValue(environment[key], host))
+// containerEnvironment renders the `environment` setting together with the `--env` values, sorted
+// by name. Setting values resolve `$VAR` references against the host — 1.x got this from
+// Compose's own interpolation of the generated file, which the `$` escaping deliberately removed,
+// so the expansion has to happen here instead. `--env` values replace a setting of the same name
+// and stay literal, like agent arguments from the command line; a replaced setting is not expanded,
+// so it cannot warn about an undefined variable.
+func containerEnvironment(environment, commandLine map[string]string, host hostenv.Host) []string {
+	merged := make(map[string]string, len(environment)+len(commandLine))
+	for key, value := range environment {
+		if _, overridden := commandLine[key]; !overridden {
+			merged[key] = expandContainerValue(value, host)
+		}
+	}
+	for key, value := range commandLine {
+		merged[key] = value
+	}
+	out := make([]string, 0, len(merged))
+	for _, key := range config.SortedKeys(merged) {
+		out = append(out, key+"="+merged[key])
 	}
 	return out
+}
+
+// environmentName is what `--env` accepts as a variable name.
+var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// reservedEnvironment are the variables Hole sets in the agent container or the DinD sidecar
+// itself. They are rejected whether or not this start sets them, so the rule does not depend on
+// the start.
+var reservedEnvironment = map[string]bool{
+	"HOLE_GATEWAY_IP":       true,
+	"HOLE_SANDBOX_NETWORK":  true,
+	"HOLE_WORKTREES_DIR":    true,
+	"HOLE_DOCKER_ROOTLESS":  true,
+	"HOLE_DOCKER_CONTAINER": true,
+	"DOCKER_HOST":           true,
+	"DOCKER_TLS_CERTDIR":    true,
+}
+
+// ParseEnvironmentArg splits one `--env KEY=VALUE` value at its first `=`. The value may be empty
+// and is never part of an error, since it may be a secret.
+func ParseEnvironmentArg(raw string) (key, value string, err error) {
+	key, value, found := strings.Cut(raw, "=")
+	if !found {
+		return "", "", fmt.Errorf("--env needs KEY=VALUE, a value has no '='")
+	}
+	if !environmentName.MatchString(key) {
+		return "", "", fmt.Errorf("invalid --env name '%s': use letters, digits and '_', not starting with a digit", key)
+	}
+	if reservedEnvironment[key] {
+		return "", "", fmt.Errorf("--env cannot set %s: Hole sets it itself", key)
+	}
+	return key, value, nil
+}
+
+// ParseEnvironment turns the `--env` values into variables; of several values for one name the
+// last wins.
+func ParseEnvironment(raw []string) (map[string]string, error) {
+	out := make(map[string]string, len(raw))
+	for _, arg := range raw {
+		key, value, err := ParseEnvironmentArg(arg)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = value
+	}
+	return out, nil
 }

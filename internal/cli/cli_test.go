@@ -371,7 +371,7 @@ func TestShowIgnoredExcludePathsIsRejectedForOtherCommands(t *testing.T) {
 }
 
 func TestHelpDocumentsProfilesAndList(t *testing.T) {
-	for _, want := range []string{"{agent}[:{profile}]", "hole list", "profiles", "--instance-id", "--json", "--no-gc", "--show-ignored-exclude-paths"} {
+	for _, want := range []string{"{agent}[:{profile}]", "hole list", "profiles", "--instance-id", "--json", "--no-gc", "--show-ignored-exclude-paths", "--env KEY=VALUE"} {
 		if !strings.Contains(helpText, want) {
 			t.Errorf("help text is missing %q", want)
 		}
@@ -414,6 +414,82 @@ func TestParseLibraryAfterSeparatorBelongsToTheAgent(t *testing.T) {
 	}
 	if !reflect.DeepEqual(inv.AgentArgs, []string{"--library", "/x"}) {
 		t.Errorf("agent args = %v", inv.AgentArgs)
+	}
+}
+
+func TestParseEnvFlagForms(t *testing.T) {
+	inv, err := Parse([]string{
+		"start", "claude", ".",
+		"--env", "B=2",
+		"--env=A=x=y",
+		"--env", "EMPTY=",
+		"--env=B=3",
+		"-d",
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	// Raw and in order: the last-wins merge happens at start.
+	want := []string{"B=2", "A=x=y", "EMPTY=", "B=3"}
+	if !reflect.DeepEqual(inv.Environment, want) {
+		t.Errorf("environment = %v, want %v", inv.Environment, want)
+	}
+	if !reflect.DeepEqual(inv.Positional, []string{"claude", "."}) || !inv.Debug {
+		t.Errorf("positional = %v, debug = %v", inv.Positional, inv.Debug)
+	}
+}
+
+func TestParseEnvRejectsInvalidValues(t *testing.T) {
+	tests := map[string]struct {
+		args    []string
+		wantErr string
+	}{
+		"missing value":    {args: []string{"--env"}, wantErr: "--env needs a value"},
+		"empty value":      {args: []string{"--env="}, wantErr: "--env needs KEY=VALUE"},
+		"missing equals":   {args: []string{"--env", "FOO"}, wantErr: "--env needs KEY=VALUE"},
+		"empty name":       {args: []string{"--env", "=x"}, wantErr: "invalid --env name ''"},
+		"invalid name":     {args: []string{"--env=1X=a"}, wantErr: "invalid --env name '1X'"},
+		"reserved name":    {args: []string{"--env", "HOLE_GATEWAY_IP=1.2.3.4"}, wantErr: "--env cannot set HOLE_GATEWAY_IP"},
+		"reserved sidecar": {args: []string{"--env=DOCKER_TLS_CERTDIR=/certs"}, wantErr: "--env cannot set DOCKER_TLS_CERTDIR"},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(append([]string{"start", "claude", "."}, test.args...))
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestParseEnvAfterSeparatorBelongsToTheAgent(t *testing.T) {
+	inv, err := Parse([]string{"start", "claude", ".", "--", "--env", "1X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Environment) != 0 {
+		t.Errorf("environment = %v, want none", inv.Environment)
+	}
+	if !reflect.DeepEqual(inv.AgentArgs, []string{"--env", "1X"}) {
+		t.Errorf("agent args = %v", inv.AgentArgs)
+	}
+}
+
+func TestEnvIsRejectedForOtherCommands(t *testing.T) {
+	for _, args := range [][]string{
+		{"list", "--env", "A=1"},
+		{"destroy", "--env=A=1"},
+		{"modify", ".", "network.allow", "list", "--env", "A=1"},
+		{"settings", "resolve", "claude", ".", "--env", "A=1"},
+		{"settings", "get", "global", "--env", "A=1"},
+	} {
+		logs := captureLogs(t)
+		if code := Run(args); code == 0 {
+			t.Errorf("%v should have been rejected", args)
+		}
+		if !strings.Contains(logs.String(), "--env can only be used with the start command") {
+			t.Errorf("%v was not rejected by the start-only guard:\n%s", args, logs.String())
+		}
 	}
 }
 

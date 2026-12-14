@@ -60,6 +60,10 @@ Options:
       --library PATH[:MOUNT][:rw]  Mount an extra directory (repeatable). Mounted at
                                   its own host path unless MOUNT is given, and
                                   read-only unless :rw is given
+      --env KEY=VALUE         Set a variable in the agent container (repeatable),
+                                  replacing the same key of the environment
+                                  setting; the value is literal and visible to
+                                  ps on the host, so not for secrets; start only
       --with-docker           Enable Docker-in-Docker sidecar for the sandbox
       --trust-project         Accept the host access this project's settings
                                   asks for without being asked, and remember it
@@ -89,6 +93,7 @@ Examples:
   hole start claude /path/to/project
   hole start claude:research .            # start with the "research" profile applied
   hole start claude . --library ~/other-repo --library ~/lib:/libs/lib:rw
+  hole start claude . --env CLAUDE_CODE_DISABLE_MOUSE_CLICKS=1
   hole start claude . --dump-network-access
   hole start claude . -- -p "explain this function"
   hole start claude . --rebuild -- --output-format stream-json
@@ -129,6 +134,8 @@ type Invocation struct {
 	UpdateAgents      bool
 	// Libraries are the raw --library values, in the order they were given.
 	Libraries []string
+	// Environment are the raw --env values (KEY=VALUE), in the order they were given; start only.
+	Environment []string
 	// InstanceID is the --instance-id value, already format-validated; start only.
 	InstanceID string
 	// ShowIgnoredExcludePaths is --show-ignored-exclude-paths; start only.
@@ -148,6 +155,7 @@ func Parse(args []string) (*Invocation, error) {
 	inv := &Invocation{}
 	parsingHoleArgs := true
 	expectLibrary := false
+	expectEnv := false
 	expectInstanceID := false
 	for _, arg := range args {
 		if !parsingHoleArgs {
@@ -157,6 +165,14 @@ func Parse(args []string) (*Invocation, error) {
 		if expectLibrary {
 			inv.Libraries = append(inv.Libraries, arg)
 			expectLibrary = false
+			continue
+		}
+		if expectEnv {
+			if _, _, err := sandbox.ParseEnvironmentArg(arg); err != nil {
+				return nil, err
+			}
+			inv.Environment = append(inv.Environment, arg)
+			expectEnv = false
 			continue
 		}
 		if expectInstanceID {
@@ -187,6 +203,8 @@ func Parse(args []string) (*Invocation, error) {
 		case "--library":
 			// The value is the next argument; the `--library=x` form is handled below.
 			expectLibrary = true
+		case "--env":
+			expectEnv = true
 		case "--instance-id":
 			expectInstanceID = true
 		case "--json":
@@ -202,6 +220,13 @@ func Parse(args []string) (*Invocation, error) {
 		default:
 			if value, ok := strings.CutPrefix(arg, "--library="); ok {
 				inv.Libraries = append(inv.Libraries, value)
+				continue
+			}
+			if value, ok := strings.CutPrefix(arg, "--env="); ok {
+				if _, _, err := sandbox.ParseEnvironmentArg(value); err != nil {
+					return nil, err
+				}
+				inv.Environment = append(inv.Environment, value)
 				continue
 			}
 			if value, ok := strings.CutPrefix(arg, "--instance-id="); ok {
@@ -220,6 +245,9 @@ func Parse(args []string) (*Invocation, error) {
 
 	if expectLibrary {
 		return nil, fmt.Errorf("--library needs a value: PATH[:MOUNT][:rw]")
+	}
+	if expectEnv {
+		return nil, fmt.Errorf("--env needs a value: KEY=VALUE")
 	}
 	if expectInstanceID {
 		return nil, fmt.Errorf("--instance-id needs a value: 6 characters a-z, 0-9")
@@ -258,6 +286,10 @@ func Run(args []string) int {
 	}
 	if inv.Command != "start" && inv.ShowIgnoredExcludePaths {
 		logging.Error("--show-ignored-exclude-paths can only be used with the start command")
+		return 1
+	}
+	if inv.Command != "start" && len(inv.Environment) > 0 {
+		logging.Error("--env can only be used with the start command")
 		return 1
 	}
 	if inv.Command != "list" && inv.NoGC {
@@ -388,6 +420,7 @@ func runStart(inv *Invocation) int {
 		TrustProject:            inv.TrustProject,
 		UpdateAgents:            inv.UpdateAgents,
 		Libraries:               inv.Libraries,
+		Environment:             inv.Environment,
 		AgentArgs:               inv.AgentArgs,
 		InstanceID:              inv.InstanceID,
 		ShowIgnoredExcludePaths: inv.ShowIgnoredExcludePaths,

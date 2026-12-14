@@ -156,6 +156,18 @@ func TestGenerateComposeGolden(t *testing.T) {
 			opts:     Options{AgentArgs: []string{"-p", "explain $HOME"}},
 		},
 		{
+			// With the sidecar, to show `--env` reaches it too; the overridden setting holds an
+			// undefined variable, which must not be expanded (or warned about).
+			name: "env",
+			settings: func() *config.Settings {
+				settings := &config.Settings{}
+				settings.Container.Docker = true
+				settings.Environment = map[string]string{"MODE": "$HOLE_TEST_NOT_SET", "KEPT": "settings"}
+				return settings
+			}(),
+			opts: Options{Environment: []string{"MODE=first", "LITERAL=$HOME/x", "MODE=cli", "EMPTY=", "EQUALS=a=b"}},
+		},
+		{
 			name:           "non interactive",
 			settings:       &config.Settings{},
 			nonInteractive: true,
@@ -913,7 +925,7 @@ func TestConfiguredValuesExpandHostVariables(t *testing.T) {
 	}
 	in := testInput(t, projectDir, t.TempDir(), settings, Options{AgentArgs: []string{"-p", "cost of $HOLE_TEST_PROJECT_PATH"}})
 
-	environment := userEnvironment(settings.Environment, in.host)
+	environment := containerEnvironment(settings.Environment, nil, in.host)
 	want := []string{
 		"BRACED=/host/projects/demo/sub",
 		"LITERAL=no-references-here",
@@ -1066,6 +1078,104 @@ func TestAgentServiceRunsUnderAnInit(t *testing.T) {
 		}
 		if !file.Services["agent"].Init {
 			t.Errorf("interactive=%t: the agent service does not set init: true", interactive)
+		}
+	}
+}
+
+func TestCommandLineEnvironmentOverridesSettingsAndStaysLiteral(t *testing.T) {
+	t.Setenv("HOLE_TEST_PROJECT_PATH", "/host/projects/demo")
+	projectDir, _ := fixture(t)
+	settings := &config.Settings{}
+	settings.Container.Docker = true
+	settings.Environment = map[string]string{
+		"MODE":    "settings",
+		"PROJECT": "$HOLE_TEST_PROJECT_PATH",
+	}
+	in := testInput(t, projectDir, t.TempDir(), settings, Options{
+		Environment: []string{"MODE=one", "MODE=two", "RAW=$HOLE_TEST_PROJECT_PATH", "HOMED=$HOME"},
+	})
+
+	want := []string{
+		// A literal `$` is escaped for Compose, so the container sees it unchanged.
+		"- HOMED=$$HOME",
+		"- MODE=two",
+		"- PROJECT=/host/projects/demo",
+		"- RAW=$$HOLE_TEST_PROJECT_PATH",
+	}
+	for name, block := range map[string]string{"agent": agentServiceBlock(t, in), "docker": dindService(t, in)} {
+		for _, entry := range want {
+			if !strings.Contains(block, entry) {
+				t.Errorf("%s service is missing %q:\n%s", name, entry, block)
+			}
+		}
+		if strings.Contains(block, "MODE=settings") || strings.Contains(block, "MODE=one") {
+			t.Errorf("%s service keeps an overridden MODE:\n%s", name, block)
+		}
+	}
+	// The agent keeps Hole's own entries after the user's, sorted output before them.
+	agent := agentServiceBlock(t, in)
+	if strings.Index(agent, "- RAW=") > strings.Index(agent, "- HOLE_GATEWAY_IP=") {
+		t.Errorf("user variables must come before Hole's own:\n%s", agent)
+	}
+}
+
+func TestParseEnvironment(t *testing.T) {
+	valid := map[string]struct {
+		raw  []string
+		want map[string]string
+	}{
+		"none":           {raw: nil, want: map[string]string{}},
+		"plain":          {raw: []string{"A=1"}, want: map[string]string{"A": "1"}},
+		"empty value":    {raw: []string{"A="}, want: map[string]string{"A": ""}},
+		"equals inside":  {raw: []string{"A=b=c"}, want: map[string]string{"A": "b=c"}},
+		"last wins":      {raw: []string{"A=1", "B=2", "A=3"}, want: map[string]string{"A": "3", "B": "2"}},
+		"underscore key": {raw: []string{"_a1=x"}, want: map[string]string{"_a1": "x"}},
+	}
+	for name, test := range valid {
+		t.Run(name, func(t *testing.T) {
+			got, err := ParseEnvironment(test.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Errorf("got %v, want %v", got, test.want)
+			}
+		})
+	}
+
+	invalid := map[string]struct {
+		raw     string
+		wantErr string
+	}{
+		"no equals":          {raw: "A", wantErr: "--env needs KEY=VALUE"},
+		"empty":              {raw: "", wantErr: "--env needs KEY=VALUE"},
+		"empty name":         {raw: "=x", wantErr: "invalid --env name ''"},
+		"leading digit":      {raw: "1X=a", wantErr: "invalid --env name '1X'"},
+		"dash":               {raw: "A-B=a", wantErr: "invalid --env name 'A-B'"},
+		"gateway":            {raw: "HOLE_GATEWAY_IP=x", wantErr: "--env cannot set HOLE_GATEWAY_IP"},
+		"network":            {raw: "HOLE_SANDBOX_NETWORK=x", wantErr: "HOLE_SANDBOX_NETWORK"},
+		"worktrees":          {raw: "HOLE_WORKTREES_DIR=x", wantErr: "HOLE_WORKTREES_DIR"},
+		"docker host":        {raw: "DOCKER_HOST=x", wantErr: "DOCKER_HOST"},
+		"tls certdir":        {raw: "DOCKER_TLS_CERTDIR=x", wantErr: "DOCKER_TLS_CERTDIR"},
+		"rootless":           {raw: "HOLE_DOCKER_ROOTLESS=x", wantErr: "HOLE_DOCKER_ROOTLESS"},
+		"rootless container": {raw: "HOLE_DOCKER_CONTAINER=x", wantErr: "HOLE_DOCKER_CONTAINER"},
+	}
+	for name, test := range invalid {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseEnvironment([]string{"OK=1", test.raw})
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("err = %v, want one containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// A secret passed as a value must not end up in an error message.
+func TestParseEnvironmentKeepsValuesOutOfErrors(t *testing.T) {
+	for _, raw := range []string{"1X=secret-value", "DOCKER_HOST=secret-value", "secret-value"} {
+		_, err := ParseEnvironment([]string{raw})
+		if err == nil || strings.Contains(err.Error(), "secret-value") {
+			t.Errorf("%s: err = %v", raw, err)
 		}
 	}
 }
