@@ -892,3 +892,16 @@ and therefore go through `expandContainerValue`: `environment` values and `agent
 Everything else is either path-valued (already expanded by the shared pipeline) or not a place a
 variable reference belongs. Arguments from the command line are deliberately left alone — the
 user's shell already expanded them, and re-expanding would defeat their quoting.
+
+`hole start --env KEY=VALUE` follows the same rule: its values are literal. `containerEnvironment`
+(`composegen.go`) merges them with `environment` for both the agent service and the DinD sidecar —
+**command line over configuration**, last `--env` for a key wins — and drops an overridden setting
+before expansion, so a value that is never used cannot warn about an undefined variable. The output
+stays sorted by key, followed (agent) or preceded (sidecar) by Hole's own entries.
+`sandbox.ParseEnvironmentArg` validates each value (name pattern, reserved names); `Parse` calls it
+per value and `Start` calls `ParseEnvironment` again first thing, before the instance ID is claimed.
+The reserved list covers every variable Hole appends itself; extend it when adding one. Only
+`--env` is checked: a reserved name in `environment` still reaches the compose list, where docker
+compose (v5.8.1, `docker compose config`) keeps the *last* duplicate — Hole's entry in the agent
+service, but the user's in the classic sidecar, where `DOCKER_TLS_CERTDIR`/`HOLE_GATEWAY_IP` come
+first. The rootless sidecar gets no user environment at all (`rootless.go`), `--env` included.

@@ -245,3 +245,22 @@ func TestMarkStoppingSkipsAnUnregisteredInstance(t *testing.T) {
 		t.Error("markStopping did not mark a registered instance")
 	}
 }
+
+// A rejected --env value must fail before the instance is claimed or registered.
+func TestStartRejectsInvalidEnvironmentBeforeCreatingAnything(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, raw := range []string{"1X=a", "DOCKER_HOST=tcp://elsewhere:2375", "NOEQUALS"} {
+		code, err := Start(Options{Agent: "claude", ProjectDir: t.TempDir(), InstanceID: "envtst", Environment: []string{raw}})
+		if err == nil || code != 1 || !strings.Contains(err.Error(), "--env") {
+			t.Errorf("%s: code = %d, err = %v; want a rejection", raw, code, err)
+		}
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a rejected start left %v in HOME", entries)
+	}
+}

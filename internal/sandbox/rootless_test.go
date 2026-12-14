@@ -47,7 +47,7 @@ func TestRootlessComposeIsolationAndRouting(t *testing.T) {
 	settings.Container.DockerRootless = true
 	settings.Environment = map[string]string{"PATH": "/hostile", "DOCKERD": "/hostile/dockerd", "DOCKER_HOST": "tcp://other:2375"}
 	settings.Libraries = map[string]config.Library{lib: {Path: "/libs/shared", ReadWrite: true}}
-	in := testInput(t, project, t.TempDir(), settings, Options{})
+	in := testInput(t, project, t.TempDir(), settings, Options{Environment: []string{"DOCKERD=/hostile/cli"}})
 	in.host.UID = "123456"
 	in.host.GID = "234567"
 	f, data := rootlessCompose(t, in)
