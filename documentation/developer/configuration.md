@@ -467,8 +467,10 @@ Read-only unless `:rw`.
 string is the container path, and the object form adds `docker: true`, which mirrors the entry onto
 the DinD sidecar at the same container path with the same options. `mountBuilder.dockerIncludes`
 collects the flagged mounts, the third mirrored category next to `libraries` and `exclusions`.
-Unlike `libraries`, `path` carries no `pattern` constraint — include values may be relative and
-resolve against the project directory, so tightening it would break existing files.
+Neither `files.include` nor `libraries` constrains the container path with a `pattern`: both may be
+relative and resolve against the project directory (`ResolveContainerPath`), the same way
+`--library PATH:MOUNT` always did. Because the project is mounted at its host path, a library
+written `"../x": "../x"` lands at its own host path, like a flag-mounted or git-derived one.
 
 The two categories differ in one runtime respect: libraries (including the worktree-derived ones)
 are mirrored onto the DinD sidecar unconditionally, `files.include` targets only where flagged —
