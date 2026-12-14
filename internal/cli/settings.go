@@ -362,6 +362,8 @@ func startOnlyOption(inv *Invocation) string {
 		return "--update-agents"
 	case len(inv.Libraries) > 0:
 		return "--library"
+	case len(inv.Environment) > 0:
+		return "--env"
 	case len(inv.AgentArgs) > 0:
 		return "agent arguments (after --)"
 	}

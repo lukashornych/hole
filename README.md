@@ -86,6 +86,7 @@ Run without a terminal — from a script, a CI job, or with the output piped —
 | `--with-docker` | Enable the Docker-in-Docker sidecar |
 | `--trust-project` | Accept whatever the project's own settings ask for beyond the sandbox — host access and network widening alike — without being asked, and remember it; see [project trust](#project-trust) |
 | `--library PATH[:MOUNT][:rw]` | Mount an extra directory (repeatable); mounted at its own host path unless `MOUNT` is given, read-only unless `:rw` |
+| `--env KEY=VALUE` | Set a variable in the agent container for this start (repeatable), replacing the same key of [`environment`](#environment-variables); the value is literal and visible to `ps` on the host, so not for secrets |
 | `--instance-id ID` | Use this instance ID instead of a random one: exactly 6 characters `a-z`, `0-9`. It must not belong to another running sandbox, in any project; a start that is rejected for that reason (or for a bad format) exits non-zero and creates nothing. Meant for tools that start Hole and then query it with [`hole list --json ID`](#machine-readable-list) |
 | `--` | Everything after this is passed verbatim to the agent CLI |
 
@@ -282,7 +283,7 @@ hole settings resolve claude:research /path/to/project
 - **Only what the files say.** Defaults are not filled in; with no settings file at all it prints `{}`. `profiles` is not printed (the selected profile is already applied); a `$schema` key is kept when a file has it.
 - **Literal secrets are printed.** `environment` and agent `args` hold whatever the files hold, so never log the output. A validation error on stderr can quote the offending value too (a schema pattern mismatch names it), exactly as `hole start` does.
 - **Exit `0`** with the document on stdout. Log lines — for example the notice that `HOLE_PROJECT_SETTINGS_FILE` replaces the in-repo file — go to stderr, even on success.
-- **Exit `1`**, a message on stderr and **nothing on stdout** for everything `hole start` would reject at this stage: a missing or relative `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`, invalid JSON, a schema violation or a removed key, an unknown profile or an `extends` cycle, an invalid or unknown agent, an agent that is not in `container.enabledAgents` once the profile is applied, an unknown name in `container.enabledAgents`, a custom agent directory with an invalid name or one that collides with a built-in agent, an enabled custom agent with an update script but no `version.json` (or the other way round). The messages are the ones `hole start` prints. The start options (`--library`, `--with-docker`, `-d`, …) and agent arguments after `--` are rejected too, since they do not change the printed settings.
+- **Exit `1`**, a message on stderr and **nothing on stdout** for everything `hole start` would reject at this stage: a missing or relative `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE`, invalid JSON, a schema violation or a removed key, an unknown profile or an `extends` cycle, an invalid or unknown agent, an agent that is not in `container.enabledAgents` once the profile is applied, an unknown name in `container.enabledAgents`, a custom agent directory with an invalid name or one that collides with a built-in agent, an enabled custom agent with an update script but no `version.json` (or the other way round). The messages are the ones `hole start` prints. The start options (`--library`, `--env`, `--with-docker`, `-d`, …) and agent arguments after `--` are rejected too, since they do not change the printed settings.
 - **Exit `0` does not promise that `hole start` succeeds.** It does not ask the [project trust](#project-trust) question, does not check that a `HOLE_SETTINGS_FILE` / `HOLE_PROJECT_SETTINGS_FILE` lies outside the project, its includes, libraries and worktrees (that depends on `--library` and git), and does not parse `network.allow`, `network.hostGatewayDomains` or `network.subnetPool` beyond the schema, resolve hook scripts, build images or check the container runtime.
 - **No side effects:** no prompt, no hooks, no container runtime call, no log file, no update check, nothing written to disk.
 
@@ -837,6 +838,18 @@ hole start claude . --library ~/projects/other-lib:/libs/other:rw
 
 Without `MOUNT`, `--library` mounts the directory at its own host path — the same place the project and the [git-derived checkouts](#git-worktrees) land — so symlinks, `go.mod` replaces and other references that record an absolute path keep resolving. `settings.json` has no such default: `libraries` values are always explicit container paths.
 
+Both sides accept paths relative to the project directory. Because the project is mounted at its own host path, a sibling checkout written the same way on both sides lands at its own host path too, and the settings file stays portable between machines:
+
+```json
+{
+  "libraries": {
+    "../library-a": "../library-a"
+  }
+}
+```
+
+A relative container path inside the project (`"~/projects/shared-lib": "libs/shared-lib"`) mounts the library into the project tree, read-only unlike the same entry in `files.include`. In the global settings, relative paths resolve against whichever project is opened.
+
 Your global `files.exclude` applies to every library mount. If a library has its own `.hole/settings.json`, only its `files.exclude` entries are honored on top of that, scoped to that library's mount; the project's exclusions never reach a library.
 
 With [Docker-in-Docker](#docker-in-docker) on, libraries are also mounted into the sidecar at the same paths, so a container the agent starts can bind-mount one:
@@ -1176,12 +1189,42 @@ A `docker:dind-rootless` sidecar starts on the internal sandbox network; the age
 }
 ```
 
-Passed to the agent container and, when enabled, to the DinD sidecar.
+Passed to the agent container and, when enabled, to the DinD sidecar (not to the unprivileged
+`dockerRootless` sidecar, which gets no user environment).
 
 `$VAR` and `${VAR}` are resolved from **your** environment when the sandbox starts, so a value can
 carry a host variable into the sandbox. `$HOME` is the exception: it becomes the sandbox home, since
 that is what a container-side value means. An undefined variable is left as written and warned
 about, rather than silently becoming empty.
+
+`hole start --env KEY=VALUE` adds a variable for one start without touching the settings, for
+example from a tool that starts Hole:
+
+```sh
+hole start claude . --env CLAUDE_CODE_DISABLE_MOUSE_CLICKS=1 --env MODE=ci
+```
+
+- It goes exactly where `environment` goes — the agent container and the DinD sidecar (not the
+  `dockerRootless` sidecar) — and also into the shell of `-d`.
+- It replaces a key of the same name from `environment`; of several `--env` for one key the last
+  wins.
+- The value is **literal**: no `$VAR` or `$HOME` expansion, since your shell already had its chance
+  (`--env 'A=$B'` arrives as `$B`). It may be empty and may contain `=`.
+- `KEY` must be letters, digits and `_`, not starting with a digit. The names Hole sets itself are
+  rejected: `HOLE_GATEWAY_IP`, `HOLE_SANDBOX_NETWORK`, `HOLE_WORKTREES_DIR`, `HOLE_DOCKER_ROOTLESS`,
+  `HOLE_DOCKER_CONTAINER`, `DOCKER_HOST` and `DOCKER_TLS_CERTDIR`. A rejected value stops the start
+  before anything is created.
+- The values are on the `hole start` command line, which any user of the host can read with `ps`.
+  Do not pass secrets this way; put them in `environment` as a `$VAR` reference instead.
+- Hole's own host-side handling reads only the `environment` setting. `CLAUDE_CONFIG_DIR` set by
+  `--env` changes where Claude looks inside the sandbox, but [MCP servers from your
+  host](#mcp-servers-from-your-host) still decides from the setting whether that file already
+  comes from the host through `files.include` — so when the two point at different directories it
+  may skip the copy, or copy into a file that `files.include` already brings in. Set
+  `CLAUDE_CONFIG_DIR` in `environment` instead. [`hole settings resolve`](#machine-readable-settings)
+  does not show `--env` values either.
+
+`--env` is available since Hole 2.9.0; older versions reject it with *unknown option '--env'*.
 
 ### Agent arguments
 

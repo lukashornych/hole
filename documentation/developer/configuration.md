@@ -467,8 +467,10 @@ Read-only unless `:rw`.
 string is the container path, and the object form adds `docker: true`, which mirrors the entry onto
 the DinD sidecar at the same container path with the same options. `mountBuilder.dockerIncludes`
 collects the flagged mounts, the third mirrored category next to `libraries` and `exclusions`.
-Unlike `libraries`, `path` carries no `pattern` constraint — include values may be relative and
-resolve against the project directory, so tightening it would break existing files.
+Neither `files.include` nor `libraries` constrains the container path with a `pattern`: both may be
+relative and resolve against the project directory (`ResolveContainerPath`), the same way
+`--library PATH:MOUNT` always did. Because the project is mounted at its host path, a library
+written `"../x": "../x"` lands at its own host path, like a flag-mounted or git-derived one.
 
 The two categories differ in one runtime respect: libraries (including the worktree-derived ones)
 are mirrored onto the DinD sidecar unconditionally, `files.include` targets only where flagged —
@@ -890,3 +892,16 @@ and therefore go through `expandContainerValue`: `environment` values and `agent
 Everything else is either path-valued (already expanded by the shared pipeline) or not a place a
 variable reference belongs. Arguments from the command line are deliberately left alone — the
 user's shell already expanded them, and re-expanding would defeat their quoting.
+
+`hole start --env KEY=VALUE` follows the same rule: its values are literal. `containerEnvironment`
+(`composegen.go`) merges them with `environment` for both the agent service and the DinD sidecar —
+**command line over configuration**, last `--env` for a key wins — and drops an overridden setting
+before expansion, so a value that is never used cannot warn about an undefined variable. The output
+stays sorted by key, followed (agent) or preceded (sidecar) by Hole's own entries.
+`sandbox.ParseEnvironmentArg` validates each value (name pattern, reserved names); `Parse` calls it
+per value and `Start` calls `ParseEnvironment` again first thing, before the instance ID is claimed.
+The reserved list covers every variable Hole appends itself; extend it when adding one. Only
+`--env` is checked: a reserved name in `environment` still reaches the compose list, where docker
+compose (v5.8.1, `docker compose config`) keeps the *last* duplicate — Hole's entry in the agent
+service, but the user's in the classic sidecar, where `DOCKER_TLS_CERTDIR`/`HOLE_GATEWAY_IP` come
+first. The rootless sidecar gets no user environment at all (`rootless.go`), `--env` included.

@@ -55,7 +55,9 @@ type Options struct {
 	UpdateAgents bool
 	// Libraries are raw --library values: PATH[:MOUNT][:rw].
 	Libraries []string
-	AgentArgs []string
+	// Environment are raw --env values: KEY=VALUE, in the order given.
+	Environment []string
+	AgentArgs   []string
 	// LogFile is the run log the watchdog appends to and the CLI relays from.
 	LogFile string
 	// InstanceID is a caller-chosen instance ID, already format-validated; empty means generate
@@ -76,6 +78,10 @@ var errInterruptedBeforeAttach = errors.New("interrupted before attaching to the
 // Start creates the sandbox, attaches the terminal to the agent and tears everything down
 // when the agent exits. It returns the exit code the CLI should use.
 func Start(opts Options) (exitCode int, err error) {
+	// Before anything exists: a rejected value must leave no instance behind.
+	if _, err := ParseEnvironment(opts.Environment); err != nil {
+		return 1, err
+	}
 	// A signal overrides whatever the interrupted step reported, so the CLI always exits
 	// with the conventional code for it. The deferred override runs after the deferred
 	// teardown below (defers unwind last-registered-first).
